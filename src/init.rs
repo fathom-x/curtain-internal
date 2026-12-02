@@ -41,6 +41,11 @@ pub struct InitArgs {
     /// A public branch that carries releases only; curtain never pushes it
     #[arg(long, value_name = "BRANCH")]
     pub release_pointer: Option<String>,
+    /// A staging mainline the branch ruleset protects, as a glob under the staging prefix
+    /// (repeat it; default: the trunk, and `[0-9]*.x` with the usual release lines). Every
+    /// other staging branch is a topic branch
+    #[arg(long = "protected", value_name = "GLOB")]
+    pub protected: Vec<String>,
     /// The URL the sync workflow pushes to with the deploy key
     #[arg(long, value_name = "URL")]
     pub upstream_push: Option<String>,
@@ -190,6 +195,7 @@ struct Answers {
     trunk: String,
     release_lines: Option<String>,
     release_pointer: Option<String>,
+    protected: Option<Vec<String>>,
     upstream_push: Option<String>,
     humans: BTreeMap<String, Human>,
     agents: BTreeMap<String, AgentEntry>,
@@ -371,8 +377,52 @@ fn gather(
             ui.line("Public trunk branch", &proposed)?
         }
     };
-    a.release_lines = args.release_lines.clone();
+    a.release_lines = match (&args.release_lines, current) {
+        (Some(r), _) => Some(r.clone()),
+        (None, Some(_)) => None,
+        _ => {
+            let r = ui.line(
+                "Release-line branches, as a regular expression (blank for none)",
+                "",
+            )?;
+            (!r.is_empty()).then_some(r)
+        }
+    };
     a.release_pointer = args.release_pointer.clone();
+    let prefix = current
+        .and_then(|t| t.staging_prefix.clone())
+        .unwrap_or_else(|| format!("{}/", a.path));
+    a.protected = if !args.protected.is_empty() {
+        Some(args.protected.clone())
+    } else if current.is_some_and(|t| !t.protected.is_empty()) {
+        None
+    } else {
+        let mut proposed = vec![a.trunk.clone()];
+        let release = a
+            .release_lines
+            .clone()
+            .or_else(|| current.and_then(|t| t.release_lines.clone()));
+        match release.as_deref() {
+            Some(r"[0-9]+\.[0-9]+\.x") => proposed.push("[0-9]*.x".into()),
+            Some(r) if ui.interactive => eprintln!(
+                "  The release lines ({r}) need a glob below too, so the ruleset protects them"
+            ),
+            _ => {}
+        }
+        let answer = ui.line(
+            &format!(
+                "Staging mainlines the branch ruleset protects, as globs under {prefix} \
+                 (comma-separated; every other {prefix} branch is a topic branch)"
+            ),
+            &proposed.join(", "),
+        )?;
+        let globs: Vec<String> = answer
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        (globs != [a.trunk.clone()]).then_some(globs)
+    };
     a.upstream_push = args.upstream_push.clone().or_else(|| {
         // The sync workflow publishes with an SSH deploy key.
         (fresh || current.is_none())
@@ -880,6 +930,13 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
     }
     if let Some(r) = &a.release_pointer {
         set(t, "release_pointer", r.as_str().into());
+    }
+    if let Some(globs) = &a.protected {
+        let mut list = toml_edit::Array::new();
+        for g in globs {
+            list.push(g.as_str());
+        }
+        set(t, "protected", list.into());
     }
 
     let mut first = !doc.as_table().contains_key("contributors");
@@ -1407,14 +1464,11 @@ pub fn run(args: InitArgs) -> Result<()> {
         ));
     }
     step(format!(
-        "Add a branch ruleset on {prefix}*: restrict updates and block force pushes, with \
-         \"Deploy keys\" as the only bypass (leave Repository admin off). It also keeps the \
-         merge button disabled. Then require the `curtain-gate` status on {prefix}{trunk}{}.",
-        if tree.release_lines.is_some() {
-            " and the release lines"
-        } else {
-            ""
-        }
+        "Add a branch ruleset targeting the staging mainlines ({}): restrict updates, block \
+         force pushes and deletions, require the `curtain-gate` status, and make \"Deploy \
+         keys\" the only bypass (leave Repository admin off). It also keeps the merge button \
+         disabled. Leave the rest of {prefix}* out of it: those are topic branches.",
+        tree.ruleset_targets().join(", ")
     ));
     step(
         "Add an SSH deploy key with write access to this private repository, and store its \
