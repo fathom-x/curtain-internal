@@ -1,0 +1,841 @@
+//! End-to-end tests: the real binary against real git repositories on disk.
+//!
+//! Each test builds a small world: a bare "public" repository with one commit, a bare
+//! "private" repository, and a clone of the private one that `curtain init` links.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_curtain");
+const ADA: &str = "Ada Lovelace <ada@acme.example>";
+const TRAILERS: &str = "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01AbCdEfGh";
+
+struct World {
+    tmp: tempfile::TempDir,
+}
+
+struct Out {
+    ok: bool,
+    text: String,
+}
+
+impl World {
+    fn new() -> World {
+        let w = World {
+            tmp: tempfile::Builder::new().prefix("ct").tempdir().unwrap(),
+        };
+        w.sh(
+            ".",
+            r#"
+            git config --global user.name "Ada Lovelace"
+            git config --global user.email ada@acme.example
+            git config --global init.defaultBranch main
+            git config --global protocol.file.allow always
+            git config --global advice.detachedHead false
+            git init -q --bare widget.git
+            git init -q --bare widget-internal.git
+            git clone -q widget.git seed
+            cd seed && echo hello > README.md && git add . && git commit -qm "Initial commit" && git push -q origin main
+            cd .. && git clone -q widget-internal.git priv
+            cd priv && echo notes > NOTES.md && git add . && git commit -qm "Notes" && git push -q origin main
+            "#,
+        )
+        .assert_ok();
+        w
+    }
+
+    /// The usual link: one person, Claude under `drop`.
+    fn linked(extra: &str) -> World {
+        let w = World::new();
+        w.sh(
+            "priv",
+            &format!(
+                r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --yes {extra} &&
+                   git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
+                   git -C public push -q origin public/main"#
+            ),
+        )
+        .assert_ok();
+        w
+    }
+
+    fn root(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root().join(rel)
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.path(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+
+    fn sh(&self, dir: &str, script: &str) -> Out {
+        let bin_dir = Path::new(BIN).parent().unwrap();
+        let path = format!("{}:{}", bin_dir.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("sh")
+            .arg("-c")
+            // `resign` amends the last commit without moving its committer date.
+            .arg(format!(
+                "set -e\nresign() {{ GIT_COMMITTER_DATE=\"$(git log -1 --format=%aI)\" git commit -q --amend --no-edit \"$@\"; }}\n{script}"
+            ))
+            .current_dir(self.path(dir))
+            .env("PATH", path)
+            .env("ROOT", self.root())
+            .env("HOME", self.root())
+            .env("GIT_CONFIG_GLOBAL", self.path("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GNUPGHOME", self.path("gnupg"))
+            .env_remove("CURTAIN_IDENTITY")
+            .env_remove("GITHUB_OUTPUT")
+            .env_remove("GITHUB_REPOSITORY")
+            .output()
+            .unwrap();
+        Out {
+            ok: out.status.success(),
+            text: format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        }
+    }
+
+    /// Commits a file in the public tree on a fresh topic branch.
+    fn topic(&self, name: &str, file: &str, content: &str, message: &str) -> Out {
+        std::fs::write(self.path("msg"), message).unwrap();
+        self.sh(
+            "priv/public",
+            &format!(
+                r#"curtain start {name} && mkdir -p "$(dirname {file})" && printf '%s\n' '{content}' > {file} &&
+                   git add -A && git commit -q -F "$ROOT/msg""#
+            ),
+        )
+    }
+}
+
+impl Out {
+    fn assert_ok(self) -> Out {
+        assert!(self.ok, "expected success:\n{}", self.text);
+        self
+    }
+    fn assert_fails(self, needle: &str) -> Out {
+        assert!(!self.ok, "expected failure:\n{}", self.text);
+        assert!(
+            self.text.contains(needle),
+            "expected {needle:?} in:\n{}",
+            self.text
+        );
+        self
+    }
+    fn has(self, needle: &str) -> Out {
+        assert!(
+            self.text.contains(needle),
+            "expected {needle:?} in:\n{}",
+            self.text
+        );
+        self
+    }
+}
+
+#[test]
+fn init_links_a_private_repository_and_is_safe_to_rerun() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --yes"#
+        ),
+    )
+    .assert_ok()
+    .has("+[tree.public]")
+    .has("Nothing is committed and nothing is pushed.");
+    for f in [
+        "curtain.toml",
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".claude/settings.json",
+        ".curtain/install.sh",
+        ".github/workflows/curtain-gate.yml",
+        ".github/workflows/curtain-land.yml",
+        ".github/workflows/curtain-sync.yml",
+        ".github/workflows/curtain-pr-check.yml",
+        "public/README.md",
+    ] {
+        assert!(w.path("priv").join(f).exists(), "{f} was not written");
+    }
+    assert!(
+        w.read("priv/.gitmodules")
+            .contains("url = ../widget-internal")
+    );
+    assert!(w.read("priv/AGENTS.md").contains("CURTAIN_IDENTITY=ada"));
+    // The tree is on the staging trunk, at the public trunk's head, with a fetch-only upstream.
+    w.sh(
+        "priv/public",
+        r#"test "$(git symbolic-ref --short HEAD)" = public/main
+           test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)"
+           git remote get-url --push upstream | grep -q '^disabled://'
+           test "$(git config user.email)" = ada@acme.example"#,
+    )
+    .assert_ok();
+    // Nothing was committed or pushed.
+    w.sh("priv", r#"test "$(git rev-list --count HEAD)" = 1 && test -z "$(git ls-remote origin 'refs/heads/public/*')""#)
+        .assert_ok();
+    // A second run changes nothing; a third adds an agent and keeps a comment written by hand.
+    let before = w.read("priv/curtain.toml");
+    w.sh("priv", "curtain init --yes")
+        .assert_ok()
+        .has("curtain.toml: no change");
+    assert_eq!(w.read("priv/curtain.toml"), before);
+    std::fs::write(
+        w.path("priv/curtain.toml"),
+        before.replace("trunk = \"main\"", "trunk = \"main\" # ours"),
+    )
+    .unwrap();
+    w.sh("priv", "curtain init --yes --agent cursor=keep")
+        .assert_ok();
+    let after = w.read("priv/curtain.toml");
+    assert!(after.contains("trunk = \"main\" # ours") && after.contains("[contributors.cursor]"));
+    assert!(w.path("priv/.cursor/rules/curtain.mdc").exists());
+    assert!(w.read("priv/AGENTS.md").contains("cursor: kept as written"));
+}
+
+#[test]
+fn init_without_a_terminal_names_the_missing_flag() {
+    let w = World::new();
+    w.sh("priv", "curtain init </dev/null")
+        .assert_fails("--public <url>");
+    // The proposed person is whoever git commits as here; with nobody, the flag is named.
+    w.sh(
+        "priv",
+        "curtain init --public \"$ROOT/widget.git\" --yes --dry-run",
+    )
+    .assert_ok()
+    .has("+public = \"Ada Lovelace <ada@acme.example>\"");
+    w.sh(
+        "priv",
+        "GIT_CONFIG_GLOBAL=/dev/null curtain init --public \"$ROOT/widget.git\" --yes",
+    )
+    .assert_fails("--human");
+    w.sh(
+        "priv",
+        r#"curtain init --public "$ROOT/widget.git" --human "Ada" --yes"#,
+    )
+    .assert_fails("Name <email>");
+    w.sh(
+        "priv",
+        r#"curtain init --public "$ROOT/widget.git" --human "A <a@b.c>" --agent housebot --yes"#,
+    )
+    .assert_fails("needs patterns");
+    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --human "A <a@b.c>" --agent claude=neutral --yes"#)
+        .assert_fails("--neutral-trailer");
+    assert!(
+        !w.path("priv/curtain.toml").exists(),
+        "a refused init writes nothing"
+    );
+}
+
+#[test]
+fn init_from_public_creates_a_private_repository_around_it() {
+    let w = World::new();
+    w.sh(
+        ".",
+        &format!(r#"curtain init --from-public "$ROOT/widget.git" fresh --human "{ADA}" --yes"#),
+    )
+    .assert_ok()
+    .has("Create the private repository on GitHub");
+    assert!(w.read("fresh/.gitmodules").contains("url = ../fresh"));
+    assert!(w.path("fresh/public/README.md").exists());
+    assert!(w.path("fresh/AGENTS.md").exists());
+}
+
+#[test]
+fn init_inside_a_public_clone_creates_the_private_repository_beside_it() {
+    let w = World::new();
+    w.sh(".", r#"git clone -q "$ROOT/widget.git" pub"#)
+        .assert_ok();
+    w.sh(
+        "pub",
+        &format!(r#"curtain init --private-url "$ROOT/widget-internal.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok();
+    assert!(!w.path("pub/curtain.toml").exists());
+    assert!(
+        w.read("widget-internal/.gitmodules")
+            .contains("url = ../widget-internal")
+    );
+    assert!(w.path("widget-internal/public/README.md").exists());
+    w.sh(
+        "widget-internal",
+        r#"test "$(git remote get-url origin)" = "$ROOT/widget-internal.git" && test "$(git symbolic-ref --short HEAD)" = main"#,
+    )
+    .assert_ok();
+    // Inside the public clone is refused.
+    w.sh(
+        "pub",
+        &format!(r#"curtain init --from-public "$ROOT/widget.git" inner --human "{ADA}" --yes"#),
+    )
+    .assert_fails("beside the");
+}
+
+#[test]
+fn the_commit_hook_applies_the_attribution_policy() {
+    let w = World::linked("");
+    w.topic(
+        "fix-parser",
+        "src/a.txt",
+        "one",
+        &format!("Fix the parser\n\nBody.\n\n{TRAILERS}\n"),
+    )
+    .assert_ok()
+    .has("rewrote AI attribution");
+    w.sh(
+        "priv/public",
+        r#"test "$(git log -1 --format=%B)" = "Fix the parser
+
+Body.""#,
+    )
+    .assert_ok();
+    w.sh("priv/public", "curtain check")
+        .assert_ok()
+        .has("1 unpublished commit(s)")
+        .has("0 error(s)");
+    // `git am` runs the same policy through applypatch-msg.
+    w.sh(
+        "priv/public",
+        &format!(
+            r#"git checkout -q public/main && curtain start second && echo two > b.txt && git add b.txt &&
+               git -c core.hooksPath=/dev/null commit -q -m "Second" -m "{TRAILERS}" &&
+               git format-patch -q -1 -o "$ROOT/patches" && git reset -q --hard HEAD^ &&
+               git am -q "$ROOT"/patches/*.patch && ! git log -1 --format=%B | grep -qi claude"#
+        ),
+    )
+    .assert_ok();
+}
+
+#[test]
+fn neutral_and_keep_policies() {
+    let w = World::linked("");
+    w.sh(
+        "priv",
+        r#"curtain init --yes --agent claude=neutral --agent codex=keep --neutral-trailer "Co-authored-by: AI <ai@acme.example>""#,
+    )
+    .assert_ok();
+    let msg = "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Codex <codex@openai.com>\nCo-authored-by: Copilot <c@github.com>\n";
+    w.topic("fix", "a.txt", "one", msg).assert_ok();
+    w.sh(
+        "priv/public",
+        r#"test "$(git log -1 --format=%B)" = "Fix
+
+Co-authored-by: Codex <codex@openai.com>
+Co-authored-by: AI <ai@acme.example>""#,
+    )
+    .assert_ok();
+    w.sh("priv/public", "curtain check").assert_ok();
+}
+
+#[test]
+fn the_hooks_fail_closed() {
+    let w = World::linked("");
+    // A different curtain than the pinned one refuses to run.
+    let pinned = w.read("priv/curtain.toml");
+    std::fs::write(
+        w.path("priv/curtain.toml"),
+        pinned.replace(
+            &format!("version = \"{}\"", env!("CARGO_PKG_VERSION")),
+            "version = \"99.0.0\"",
+        ),
+    )
+    .unwrap();
+    w.sh(
+        "priv/public",
+        "echo x > x.txt && git add x.txt && git commit -qm X",
+    )
+    .assert_fails("this project pins curtain 99.0.0");
+    std::fs::write(w.path("priv/curtain.toml"), pinned).unwrap();
+    // No curtain at all: the shim refuses.
+    w.sh("priv/public", "PATH=/usr/bin:/bin git commit -qm X")
+        .assert_fails("not installed");
+    w.sh("priv/public", "git commit -qm X").assert_ok();
+}
+
+#[test]
+fn pushes_go_to_staging_branches_only() {
+    let w = World::linked("");
+    w.topic("fix", "a.txt", "one", "Fix").assert_ok();
+    w.sh("priv/public", "git push upstream HEAD:refs/heads/main")
+        .assert_fails("disabled");
+    w.sh(
+        "priv/public",
+        "git push \"$ROOT/widget.git\" HEAD:refs/heads/main",
+    )
+    .assert_fails("refused. Push to origin");
+    w.sh("priv/public", "git push origin HEAD:refs/heads/stray")
+        .assert_fails("not a staging branch");
+    w.sh("priv/public", "git push -q origin public/fix")
+        .assert_ok();
+    w.sh(
+        "priv",
+        "git ls-remote origin refs/heads/public/fix | grep -q public/fix",
+    )
+    .assert_ok();
+    w.sh(
+        "seed",
+        "git fetch -q origin && test -z \"$(git ls-remote origin refs/heads/public/fix)\"",
+    )
+    .assert_ok();
+}
+
+#[test]
+fn check_finds_what_must_not_be_published() {
+    let w = World::linked("--alias ada=ada@home.example --private-name skunkworks");
+    // Rule 5: private names, tracker numbers, private addresses in added lines.
+    w.topic(
+        "leaky",
+        "notes.txt",
+        "see widget-internal and #12, by ada@home.example; Skunkworks",
+        "Add notes",
+    )
+    .assert_ok();
+    w.sh("priv/public", "curtain check")
+        .assert_fails("notes.txt:1: private name")
+        .has("1 error(s)");
+    w.sh("priv/public", "git push origin public/leaky")
+        .assert_fails("pre-push: refused");
+    w.sh("priv/public", "curtain check --report").assert_ok();
+    // Rule 4: the same in a message; a public tracker reference is fine.
+    w.sh(
+        "priv/public",
+        r#"git checkout -q public/main && curtain start msg && echo ok > ok.txt && git add ok.txt &&
+           git commit -qm "Fix the thing (#407)" -m "As in acme/widget#3." && ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
+    )
+    .assert_ok()
+    .has("message line 1: tracker number")
+    .has("1 error(s)");
+    // Rule 6: agent files never go in the public tree; flagged paths warn.
+    w.sh(
+        "priv",
+        r#"sed -i 's/^warn_paths = \[\]/warn_paths = ["docs\/**"]/' curtain.toml
+           cd public && git checkout -q public/main && curtain start paths && mkdir docs && echo plan > docs/plan.md &&
+           echo rules > CLAUDE.md && git add -f . && git commit -qm "Add docs" && ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
+    )
+    .assert_ok()
+    .has("touches CLAUDE.md")
+    .has("WARN")
+    .has("adds docs/plan.md");
+    // Rules 1 to 3: an agent author, a private address, a foreign committer, a moved date.
+    w.sh(
+        "priv/public",
+        r#"git checkout -q public/main && curtain start who
+           echo 1 > 1 && git add 1 && git commit -qm One --author "Claude <noreply@anthropic.com>"
+           echo 2 > 2 && git add 2 && git commit -qm Two --author "Ada Lovelace <ada@home.example>"
+           echo 3 > 3 && git add 3 && GIT_COMMITTER_NAME=Bob GIT_COMMITTER_EMAIL=bob@x.example git commit -qm Three
+           echo 4 > 4 && git add 4 && GIT_COMMITTER_DATE="2001-01-01T00:00:00Z" git commit -qm Four
+           echo 5 > 5 && git add 5 && git commit -qm Five --author "Grace Hopper <grace@navy.example>"
+           ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
+    )
+    .assert_ok()
+    .has("is the agent claude")
+    .has("is ada's private address")
+    .has("is neither the author nor GitHub")
+    .has("committer date")
+    .has("outside author \"Grace Hopper <grace@navy.example>\"")
+    .has("5 unpublished commit(s)");
+    w.sh("priv/public", "curtain check --identity-only")
+        .assert_fails("error(s)");
+}
+
+#[test]
+fn start_refuses_a_branch_named_after_its_writer() {
+    let w = World::linked("");
+    w.sh("priv/public", "curtain start claude/fix-parser")
+        .assert_fails("names \"claude\"");
+    w.sh("priv/public", "curtain start ada/fix-parser")
+        .assert_fails("names \"ada\"");
+    w.sh("priv/public", "curtain start main")
+        .assert_fails("mainline");
+    w.sh("priv", "curtain start fix-parser && test \"$(git -C public symbolic-ref --short HEAD)\" = public/fix-parser")
+        .assert_ok();
+}
+
+#[test]
+fn setup_needs_an_identity_and_installs_hooks_in_a_fresh_clone() {
+    let w = World::linked("--human 'grace=Grace Hopper <grace@acme.example>'");
+    w.sh(".", "git clone -q widget-internal.git second")
+        .assert_ok();
+    w.sh("second", "curtain setup")
+        .assert_fails("set CURTAIN_IDENTITY to one of: ada, grace");
+    // The hooks are in place even though no identity could be set.
+    w.sh(
+        "second/public",
+        "test -x \"$(git rev-parse --git-path hooks)/commit-msg\"",
+    )
+    .assert_ok();
+    w.sh("second", "CURTAIN_IDENTITY=nobody curtain setup")
+        .assert_fails("is not a person listed");
+    w.sh("second", "CURTAIN_IDENTITY=grace curtain setup")
+        .assert_ok()
+        .has("Grace Hopper <grace@acme.example>");
+    w.sh(
+        "second/public",
+        r#"test "$(git config user.email)" = grace@acme.example
+           test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)"
+           test -f AGENTS.md && test -z "$(git status --porcelain)"
+           test "$(git config remote.origin.fetch)" = '+refs/heads/public/*:refs/remotes/origin/public/*'"#,
+    )
+    .assert_ok();
+    w.sh("second", "curtain setup && curtain status --offline")
+        .assert_ok()
+        .has("identity  grace")
+        .has("hooks     installed");
+}
+
+#[test]
+fn sync_publishes_mirrors_and_moves_the_pointer() {
+    let w = World::linked("");
+    w.sh("priv", "curtain sync plan").assert_ok().has("same");
+    // A reviewed change lands on the staging trunk (what the land workflow does).
+    w.topic("feature", "f.txt", "feature", "Add the feature")
+        .assert_ok();
+    w.sh("priv/public", "git push -q origin public/feature && git push -q --no-verify origin public/feature:public/main")
+        .assert_ok();
+    w.sh(
+        "priv",
+        "GITHUB_OUTPUT=\"$ROOT/gh-out\" curtain sync plan && cat \"$ROOT/gh-out\"",
+    )
+    .assert_ok()
+    .has("publish")
+    .has("publish=true");
+    w.sh("priv", "curtain sync publish")
+        .assert_ok()
+        .has("published: main");
+    w.sh("seed", "git pull -q origin main && test -f f.txt && git log -1 --format=%s | grep -q 'Add the feature'").assert_ok();
+    // An outside contribution merged publicly comes back, and the pointer follows.
+    w.sh(
+        "seed",
+        r#"echo outside > o.txt && git add o.txt && git -c user.name=Grace -c user.email=grace@navy.example commit -qm "Outside fix" && git push -q origin main"#,
+    )
+    .assert_ok();
+    w.sh("priv", "curtain sync mirror --pointer")
+        .assert_ok()
+        .has("mirrored: public/main")
+        .has("pointer: public");
+    w.sh(
+        "priv",
+        r#"test "$(git ls-remote origin refs/heads/public/main | cut -f1)" = "$(git -C "$ROOT/seed" rev-parse HEAD)"
+           test "$(git ls-tree HEAD public | awk '{print $3}')" = "$(git -C "$ROOT/seed" rev-parse HEAD)"
+           git log -1 --format=%s | grep -q 'pointer to'
+           test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)""#,
+    )
+    .assert_ok();
+    w.sh("priv", "curtain sync plan").assert_ok().has("same");
+    // A commit that went around review is caught again before the push.
+    w.sh(
+        "priv/public",
+        r#"git checkout -q --detach origin/public/main && echo "see #99" > leak.txt && git add leak.txt && git commit -qm Leak &&
+           git push -q --no-verify origin HEAD:public/main"#,
+    )
+    .assert_ok();
+    w.sh("priv", "curtain sync publish")
+        .assert_fails("is not published");
+    w.sh(
+        "seed",
+        "git fetch -q origin && test \"$(git rev-parse origin/main)\" = \"$(git rev-parse HEAD)\"",
+    )
+    .assert_ok();
+    // Diverged histories are an error, never a force push.
+    w.sh(
+        "seed",
+        "echo d > d.txt && git add d.txt && git commit -qm Diverge && git push -q origin main",
+    )
+    .assert_ok();
+    w.sh("priv", "curtain sync plan").assert_fails("diverged");
+}
+
+#[test]
+fn a_hand_moved_pointer_must_name_a_landed_commit() {
+    let w = World::linked("");
+    w.topic("feature", "f.txt", "feature", "Add the feature")
+        .assert_ok();
+    w.sh("priv/public", "git push -q origin public/feature")
+        .assert_ok();
+    w.sh(
+        "priv",
+        "git add public && git commit -qm 'Move the pointer' && curtain check --pointer HEAD^",
+    )
+    .assert_fails("not on a staging trunk");
+    w.sh(
+        "priv/public",
+        "git push -q --no-verify origin public/feature:public/main && git fetch -q origin",
+    )
+    .assert_ok();
+    w.sh("priv", "curtain check --pointer HEAD^")
+        .assert_ok()
+        .has("1 unpublished commit(s)");
+}
+
+fn gpg_available() -> bool {
+    Command::new("gpg")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// A world where Ada has a PGP key, listed in curtain.toml, and releases must be signed.
+fn signed_world() -> Option<(World, String)> {
+    if !gpg_available() {
+        eprintln!("skipping: gpg is not installed");
+        return None;
+    }
+    let w = World::new();
+    let fpr = w
+        .sh(
+            ".",
+            &format!(
+                r#"mkdir -m 700 gnupg
+                   gpg --batch --quiet --passphrase '' --quick-generate-key "{ADA}" ed25519 sign never 2>/dev/null
+                   gpg --batch --with-colons --list-keys ada@acme.example 2>/dev/null | awk -F: '/^fpr:/ {{print $10; exit}}'"#
+            ),
+        )
+        .assert_ok()
+        .text
+        .trim()
+        .to_string();
+    assert_eq!(fpr.len(), 40, "{fpr}");
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
+               git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
+               git -C public push -q origin public/main"#
+        ),
+    )
+    .assert_ok();
+    Some((w, fpr))
+}
+
+#[test]
+fn verify_wants_a_listed_persons_signature_on_the_release_commit() {
+    let Some((w, fpr)) = signed_world() else {
+        return;
+    };
+    assert!(
+        w.read("priv/curtain.toml")
+            .contains("require = \"releases\"")
+    );
+    assert!(w.path(&format!("priv/.curtain/keys/{fpr}.asc")).exists());
+    w.sh(
+        "priv/public",
+        &format!("test \"$(git config user.signingkey)\" = {fpr}"),
+    )
+    .assert_ok();
+    // An unsigned commit is fine for a topic branch, and no release.
+    w.topic("release", "v.txt", "1.0", "Release 1.0")
+        .assert_ok();
+    w.sh("priv/public", "curtain check").assert_ok();
+    w.sh("priv", "curtain verify HEAD")
+        .assert_fails("is not signed");
+    w.sh("priv/public", "curtain check --require-head-signature")
+        .assert_fails("must be signed by a listed person's key");
+    // Signed by Ada: passes, and a tag resolves to its commit.
+    w.sh(
+        "priv/public",
+        "resign -S && git tag v1.0 && curtain check --require-head-signature",
+    )
+    .assert_ok();
+    w.sh("priv", "curtain verify v1.0")
+        .assert_ok()
+        .has("is signed by ada");
+    // Signed by a key nobody listed: an error in check, and no release.
+    w.sh(
+        "priv/public",
+        r#"gpg --batch --quiet --passphrase '' --quick-generate-key "Mallory <m@evil.example>" ed25519 sign never 2>/dev/null
+           echo 2 > v.txt && git add v.txt && git commit -q -Sm@evil.example -m "Release 2.0"
+           ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out"; ! curtain verify HEAD"#,
+    )
+    .assert_ok()
+    .has("key that is not listed");
+}
+
+#[test]
+fn a_change_to_the_key_list_must_be_signed_by_a_listed_key() {
+    let Some((w, _)) = signed_world() else { return };
+    w.sh(
+        "priv/public",
+        "git commit -q --allow-empty -S -m 'Release' ",
+    )
+    .assert_ok();
+    w.sh("priv", "curtain verify HEAD").assert_ok();
+    // Mallory adds her own key in an unsigned commit: every release is refused from then on.
+    w.sh(
+        "priv",
+        r#"gpg --batch --quiet --passphrase '' --quick-generate-key "Mallory <m@evil.example>" ed25519 sign never 2>/dev/null
+           M=$(gpg --batch --with-colons --list-keys m@evil.example | awk -F: '/^fpr:/ {print $10; exit}')
+           curtain init --yes --human "mallory=Mallory <m@evil.example>" --signing-key mallory=pgp:$M >/dev/null
+           git add -A && git commit -qm "Add a key"
+           ! curtain check --keys HEAD^ > "$ROOT/out" 2>&1; cat "$ROOT/out"; ! curtain verify HEAD 2>> "$ROOT/out2"; cat "$ROOT/out2""#,
+    )
+    .assert_ok()
+    .has("changes the signing keys and is not signed")
+    .has("cannot be trusted");
+    // The same change signed by Ada, whose key was listed before it, is accepted.
+    w.sh(
+        "priv",
+        "resign -Sada@acme.example && curtain check --keys HEAD^ && curtain verify HEAD",
+    )
+    .assert_ok()
+    .has("0 error(s)");
+    // Signed by the key it adds: not accepted.
+    w.sh(
+        "priv",
+        "resign -Sm@evil.example && ! curtain check --keys HEAD^",
+    )
+    .assert_ok();
+}
+
+#[test]
+fn an_agent_key_never_stands_for_a_person() {
+    let Some((w, _)) = signed_world() else { return };
+    w.sh(
+        "priv",
+        r#"gpg --batch --quiet --passphrase '' --quick-generate-key "Claude <claude@acme.example>" ed25519 sign never 2>/dev/null
+           C=$(gpg --batch --with-colons --list-keys claude@acme.example | awk -F: '/^fpr:/ {print $10; exit}')
+           curtain init --yes --signing-key claude=pgp:$C >/dev/null
+           git add -A && git commit -q -Sada@acme.example -m "List the agent's key""#,
+    )
+    .assert_ok();
+    // Under `drop`, the agent's signature would publish what the policy removes.
+    w.topic("signed-by-agent", "a.txt", "a", "Add a")
+        .assert_ok();
+    w.sh(
+        "priv/public",
+        "resign -Sclaude@acme.example && ! curtain check > \"$ROOT/out\" 2>&1; cat \"$ROOT/out\"",
+    )
+    .assert_ok()
+    .has("signed with the agent claude's key");
+    w.sh("priv", "curtain verify HEAD")
+        .assert_fails("signed by the agent claude");
+    // Under `keep` it is provenance, and still no person's approval.
+    w.sh(
+        "priv",
+        "curtain init --yes --agent claude=keep >/dev/null && curtain check --tree public",
+    )
+    .assert_ok();
+    w.sh("priv/public", "curtain check --require-head-signature")
+        .assert_fails("must be signed by a listed person's key");
+}
+
+#[test]
+fn ssh_keys_work_like_pgp_keys() {
+    if !Command::new("ssh-keygen").arg("-?").output().is_ok() {
+        eprintln!("skipping: ssh-keygen is not installed");
+        return;
+    }
+    let w = World::new();
+    // The wizard proposes the key git already signs with, and signed releases with it.
+    w.sh(
+        "priv",
+        &format!(
+            r#"ssh-keygen -q -t ed25519 -N '' -C ada -f "$ROOT/id_ada" && ssh-keygen -q -t ed25519 -N '' -C mallory -f "$ROOT/id_mallory"
+               git config --global gpg.format ssh && git config --global user.signingkey "$ROOT/id_ada.pub"
+               curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes &&
+               git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
+               git -C public push -q origin public/main"#
+        ),
+    )
+    .assert_ok();
+    let config = w.read("priv/curtain.toml");
+    assert!(
+        config.contains("signing_keys = [\"ssh-ed25519 AAAA")
+            && config.contains("require = \"releases\""),
+        "{config}"
+    );
+    w.topic("release", "v.txt", "1.0", "Release 1.0")
+        .assert_ok();
+    w.sh("priv", "curtain verify HEAD")
+        .assert_fails("is not signed");
+    w.sh(
+        "priv/public",
+        "resign -S && curtain check --require-head-signature",
+    )
+    .assert_ok();
+    w.sh("priv", "curtain verify HEAD")
+        .assert_ok()
+        .has("is signed by ada");
+    w.sh(
+        "priv/public",
+        r#"git -c user.signingkey="$ROOT/id_mallory.pub" commit -q --allow-empty -S -m "Release 2.0"
+           ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out"; ! curtain verify HEAD"#,
+    )
+    .assert_ok()
+    .has("signed with an SSH key that is not listed");
+}
+
+#[test]
+fn the_installer_runs_only_the_pinned_release_with_the_recorded_checksum() {
+    let w = World::linked("");
+    let version = env!("CARGO_PKG_VERSION");
+    // A release directory laid out like the GitHub release, served from disk.
+    w.sh(
+        ".",
+        &format!(
+            r#"mkdir -p rel/v{version} && cd rel/v{version}
+               for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do cp "{BIN}" curtain-$t; done
+               (sha256sum curtain-* 2>/dev/null || shasum -a 256 curtain-*) > SHA256SUMS"#
+        ),
+    )
+    .assert_ok();
+    let clean =
+        "env -i HOME=\"$ROOT/home\" PATH=/usr/bin:/bin CURTAIN_RELEASE_URL=\"file://$ROOT/rel\"";
+    // Without a recorded checksum nothing is downloaded.
+    w.sh("priv", &format!("{clean} sh .curtain/install.sh"))
+        .assert_fails("records no SHA-256");
+    w.sh(
+        "priv",
+        "CURTAIN_RELEASE_URL=\"file://$ROOT/rel\" curtain pin",
+    )
+    .assert_ok()
+    .has("4 checksum(s)");
+    assert!(w.read("priv/curtain.toml").contains("[curtain.sha256]"));
+    w.sh("priv", &format!("{clean} sh .curtain/install.sh --version"))
+        .assert_ok()
+        .has(&format!("curtain {version}"));
+    assert!(w.path("home/.local/bin/curtain").exists());
+    // The hooks find it there even when it is not on PATH.
+    w.sh(
+        "priv/public",
+        "echo x > x && git add x && HOME=\"$ROOT/home\" PATH=/usr/bin:/bin git commit -qm X",
+    )
+    .assert_ok();
+    // A release that does not match the recorded checksum is never run.
+    w.sh(
+        "priv",
+        &format!(r#"rm -rf "$ROOT/home" && for f in "$ROOT"/rel/v{version}/curtain-*; do echo tampered >> "$f"; done
+                    ! {clean} sh .curtain/install.sh --version 2> "$ROOT/out"; cat "$ROOT/out"; test ! -e "$ROOT/home/.local/bin/curtain""#),
+    )
+    .assert_ok()
+    .has("refused");
+}
+
+#[test]
+fn an_empty_public_repository_starts_with_an_empty_first_commit() {
+    let w = World::new();
+    w.sh(".", "git init -q --bare empty.git").assert_ok();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/empty.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok()
+    .has("starts with an empty first commit");
+    w.sh(
+        "priv",
+        r#"test "$(git -C public symbolic-ref --short HEAD)" = public/main
+           test "$(git -C public log --format='%an <%ae> %s')" = "Ada Lovelace <ada@acme.example> Initial commit"
+           git add -A && git commit -qm Link && git push -q origin main && git -C public push -q origin public/main
+           cd public && curtain start first && echo hi > README.md && git add . && git commit -qm "Add the README" &&
+           curtain check && git push -q origin public/first && git push -q --no-verify origin public/first:public/main
+           cd .. && curtain sync publish && test "$(git ls-remote "$ROOT/empty.git" refs/heads/main | cut -f1)" = "$(git -C public rev-parse HEAD)""#,
+    )
+    .assert_ok()
+    .has("published: main");
+}

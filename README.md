@@ -1,0 +1,290 @@
+# Curtain
+
+Curtain keeps private development behind a curtain. You work in a private repository, with
+your agents, their notes and their attribution, and a public repository receives only
+reviewed commits that carry none of it.
+
+Version 1 supports GitHub.
+
+## The problem
+
+Agents write useful code and leave traces in everything they touch: co-author trailers,
+session links, "generated with" footers, instruction files, planning notes, internal
+issue numbers and private project names. A public repository should get the reviewed
+change and nothing else. Stripping all of that at publish time is fragile, and rewriting a
+commit after review means publishing something nobody reviewed.
+
+Curtain moves the boundary instead: what is private never enters the public tree, and what
+enters it is checked before it is reviewed, again before it lands, and again before it is
+published.
+
+## The model
+
+```
+acme-internal/                 private repository
+  curtain.toml                 the one source of settings
+  AGENTS.md                    agent rules, with a Curtain-managed block
+  .curtain/                    installer, public signing keys
+  .github/workflows/           curtain-gate, curtain-land, curtain-sync, curtain-pr-check
+  public/                      submodule: the public tree
+```
+
+- **Private files wrap the public tree.** Agent notes, planning docs and the checks live in
+  the private repository, outside the submodule.
+- **Public history is staged privately.** The submodule's `origin` is the private repository,
+  restricted to the `public/*` branches; `upstream` is the public repository, fetch only.
+- **A commit written in `public/` is the public commit.** It is reviewed on a pull request in
+  the private repository, landed by a fast-forward, and published unchanged: hashes never
+  change between review and publication.
+
+The public repository receives nothing from Curtain: no config, no workflow, no pattern list,
+no agent file.
+
+[curtain-internal](https://github.com/fathom-x/curtain-internal) is a live example of the
+layout, kept public on purpose. Its README walks through how a change moves from a topic
+branch to publication.
+
+## Install
+
+```sh
+cargo install --git https://github.com/fathom-x/curtain --locked
+```
+
+Releases also carry prebuilt static binaries. A linked project pins one release in
+`curtain.toml`; its CI and agent sessions fetch that release with `.curtain/install.sh`, which
+checks the SHA-256 recorded in the config, and every command refuses to run under a different
+version than the pinned one.
+
+## Link a repository
+
+Inside an existing private repository:
+
+```sh
+curtain init --public https://github.com/acme/widget
+```
+
+Or, when only the public repository exists:
+
+```sh
+curtain init --from-public https://github.com/acme/widget widget-internal
+```
+
+Or from inside a clone of the public repository, naming the private one. The private
+repository is created beside the clone (here `../widget-internal`), with `origin` set:
+
+```sh
+curtain init --private-url git@github.com:acme/widget-internal.git
+```
+
+In a terminal `init` is a wizard: direction, the public tree, the people, the agents and
+their attribution policies, the rules, the agent files, then a review that shows
+`curtain.toml` as a diff and the list of files before anything is written. Run again in a
+linked repository, it offers the current values and changes only what you answer
+differently; comments, key order and unknown keys are kept.
+
+Every question has a flag, so scripts and agents use the same options:
+
+```sh
+curtain init --public https://github.com/acme/widget \
+  --human "Ada Lovelace <ada@acme.example>" --alias ada=ada@home.example \
+  --agent claude=drop --agent housebot=keep --agent-pattern 'housebot=housebot@acme\.example' \
+  --signing-key ada=pgp:0123456789ABCDEF0123456789ABCDEF01234567 --sign-releases yes \
+  --private-name skunkworks --yes
+```
+
+Without a terminal, or with `--yes`, it takes the proposed answers and names the flag for any
+required answer it lacks. `--dry-run` shows the review and stops.
+
+`init` never commits and never pushes. It ends by printing what is left to do by hand: push
+the staging trunk, add the branch ruleset, add the two deploy keys, and turn publishing on.
+`curtain doctor` checks those settings afterwards.
+
+## Commands
+
+```sh
+CURTAIN_IDENTITY=ada curtain setup   # once per clone: remotes, identity, hooks
+curtain start fix-parser             # creates public/fix-parser from the staging trunk
+curtain check                        # what the gate will say
+```
+
+| Command | What it does |
+|---|---|
+| `curtain init` | The setup wizard: create or update a link |
+| `curtain setup` | Prepare a clone. Fails when no identity is set: there is no default |
+| `curtain start <topic>` | Cut a work branch from the staging trunk |
+| `curtain check [OLD NEW]` | Run the rules on a commit range. `--pointer BASE`, `--public-pr N`, `--keys BASE` |
+| `curtain verify <ref>` | Is the commit being tagged or deployed signed by a listed person? |
+| `curtain status` | Identity, hooks, and how staging and public compare |
+| `curtain agents` | Regenerate `AGENTS.md` and the other generated files |
+| `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
+| `curtain pin [VERSION]` | Pin the Curtain release, with its checksums |
+| `curtain hook ...`, `curtain ci ...`, `curtain sync ...` | Run by the hooks and the workflows |
+
+The generated `Curtain land` workflow lands a pull request into a staging branch as a
+fast-forward when a maintainer dispatches it; the merge button is never used, because every
+way it merges writes a commit nobody reviewed. `Curtain sync` then publishes the same
+commits and moves the submodule pointer.
+
+## Contributors and AI attribution
+
+`curtain.toml` lists who may appear in public history:
+
+```toml
+[contributors.ada]
+kind = "human"
+public = "Ada Lovelace <ada@acme.example>"
+aliases = ["ada@home.example"]        # addresses that must never go public
+signing_keys = ["pgp:0123...4567", "ssh-ed25519 AAAA..."]
+
+[contributors.claude]
+kind = "agent"                        # a known name: patterns come from a built-in preset
+attribution = "drop"                  # drop | neutral | keep
+
+[contributors.housebot]
+kind = "agent"                        # an unknown name: patterns are required
+patterns = ['housebot@acme\.example', '(?i)^Drafted-by: housebot']
+attribution = "keep"
+```
+
+| Policy | Trailers, session links and footers in a public commit message |
+|---|---|
+| `drop` | Removed by the hook; an error in `check` if one survives |
+| `neutral` | Replaced by the one line in `[attribution] neutral_trailer` |
+| `keep` | Left as written |
+
+An agent is never the author of a public commit, and not its committer unless an agent under
+`keep` sets `public_committer = true`. Presets ship for Claude, Copilot, Codex, Cursor, Gemini
+and Devin, and they stay active for agents nobody listed (`[attribution] unlisted_agents`,
+`drop` by default), so the first session with a new tool does not publish its trailer. An
+author who matches nobody is treated as an outside contributor: accepted as authored, with a
+warning for the reviewer.
+
+Patterns use the syntax of Rust's `regex` crate, which has no lookahead or lookbehind.
+
+The policy applies to commits in the public tree only. Commits and pull requests in the
+private repository keep whatever attribution an agent adds.
+
+## The rules
+
+`curtain check` applies seven rules to every unpublished commit in a range:
+
+1. **Author**: a listed person, or an outside contributor (a warning). Never an agent, never
+   a listed person's private address.
+2. **Committer**: the author, or GitHub.
+3. **Dates**: the committer date equals the author date.
+4. **Message**: no attribution a policy forbids, no private names, no private tracker numbers
+   (`#12`; `owner/repo#12` is fine).
+5. **Added lines**: no private names, tracker numbers or `forbid_patterns`.
+6. **Paths**: `forbid_paths` (agent files by default) are errors; new files under
+   `warn_paths` are flagged for the reviewer.
+7. **Signatures**: valid, by a listed key, by the committer; present where required.
+
+The private repository's own name is always a private name. A commit that is already on a
+public mainline branch is skipped, because it can only be fixed forward.
+
+Curtain checks names and attribution. It is not a secret scanner; run one alongside it. The
+patterns are heuristics, and review of the full diff in the private pull request remains the
+real control: Curtain's job is to make sure that review always happens first.
+
+## `curtain.toml`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `[curtain] version`, `sha256` | | The pinned release and its checksums per target (`curtain pin`) |
+| `[tree.<name>] path` | | Where the public tree is mounted (`public`) |
+| `staging_prefix` | `<path>/` | Prefix of the staging branches in the private repository |
+| `upstream`, `upstream_push` | | The public repository, to fetch and to publish |
+| `trunk` | `main` | The public trunk; `<prefix><trunk>` is the staging trunk |
+| `release_lines` | | A regex for release branches, which fast-forward like the trunk |
+| `release_pointer` | | A public branch that points at releases |
+| `[contributors.<name>]` | | `kind`, `public`, `aliases`, `patterns`, `attribution`, `signing_keys`, `public_committer` |
+| `[attribution] default` | `drop` | The policy for a listed agent that names none |
+| `unlisted_agents` | `drop` | The policy for agents nobody listed (presets stay active) |
+| `neutral_trailer` | | The one line a `neutral` agent's credit becomes |
+| `[rules] committer_matches_author`, `dates_match` | `true` | Rules 2 and 3 |
+| `tracker_refs` | `forbid` | `#12` in a message or added line; `allow` turns it off |
+| `private_names` | | Names that never appear in the public tree |
+| `hide_private_repo` | `true` | Treat the private repository's own name as a private name |
+| `forbid_patterns` | | Further regexes refused in messages and added lines |
+| `forbid_paths` | agent files, `curtain.toml`, `.curtain/**` | Paths that never enter the public tree |
+| `warn_paths` | | New files here are flagged for the reviewer |
+| `content_skip_paths` | | Files whose added lines are not searched |
+| `[signing] require` | `none` | `none`, `releases`, `landed` or `all` |
+| `[agents] files` | every listed agent | Which agents get a tool-specific instruction file |
+
+## Signing
+
+`[signing] require` says which public commits must carry a listed person's signature:
+
+| `require` | Must be signed |
+|---|---|
+| `none` | Nothing |
+| `releases` | The commit being shipped: `curtain verify <ref>`, and the head of a pull request into a release line |
+| `landed` | The head commit of every pull request into a staging mainline |
+| `all` | Every commit |
+
+Only public keys are stored: SSH keys inline, PGP keys as a fingerprint with the exported key
+in `.curtain/keys/<fingerprint>.asc`. Verification uses those keys and nothing from your own
+keyring.
+
+`curtain verify <ref>` is the release check. Run it on the commit about to be tagged or
+deployed: it passes when that commit is signed by a listed person, and when every change to
+the key list was itself signed by a key that was listed before it. A tag is resolved to its
+commit, so a signed tag on an unsigned commit fails. One signature vouches for everything
+beneath it.
+
+An agent may have a key, as provenance. Its signature never satisfies `require`, and under
+`drop` or `neutral` it is an error in the public tree, because a signature publishes the
+attribution the policy removes.
+
+Signing an existing commit with `git commit --amend -S` moves its committer date. Keep rule 3
+with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-edit -S`, or
+`git rebase --committer-date-is-author-date -S`.
+
+## Repository settings Curtain cannot write
+
+`curtain doctor` reads these through the `gh` CLI and prints the fix for each gap:
+
+- a branch ruleset on the staging branches (`public/*`) that restricts updates and blocks
+  force pushes, with **Deploy keys** as the only bypass and Repository admin left off. Nobody
+  can update those branches directly, which also keeps the merge button disabled. The
+  `curtain-gate` status is required on the staging mainlines;
+- `CURTAIN_STAGING_KEY`: a deploy key with write access on the private repository, stored as
+  a secret of an environment named `curtain-staging` that only the default branch can use.
+  The land and sync workflows push the staging branches and the pointer with it;
+- `CURTAIN_PUBLISH_KEY`: a separate deploy key with write access on the public repository,
+  stored in an environment named `curtain-publish`, used only for publishing;
+- the repository variable `CURTAIN_PUBLISH` set to `true`. Publishing stays off until then.
+
+Sync runs after every land, when dispatched from Actions on the default branch, and on a
+schedule. It mirrors what the public trunk has that staging lacks, publishes staging to the
+public trunk, and commits on the default branch to move the submodule pointer.
+
+To land by hand, add Repository admin to the ruleset's bypass, push, then remove it again.
+
+## When the repository behind the curtain is public too
+
+Nothing requires the "private" repository to be private on GitHub. Kept public (as a
+demonstration, or because only the process is internal and not the content), everything
+works the same, with these differences:
+
+- The staging branches, the pull requests and `curtain.toml` are visible before review.
+  The rules still decide what the public repository's history looks like.
+- The gate runs on `pull_request_target`, so it also runs for a pull request from a fork.
+  That is safe: it checks out and runs only the default branch's files, reads the pull
+  request's commits as data, names no secret and no environment, and its token can only
+  read the repository and write a commit status. The deploy keys are secrets of
+  environments limited to the default branch, which `curtain doctor` verifies.
+- The repository's own name is refused in the public tree by default. Allow it with
+  `hide_private_repo = false` under `[rules]`.
+
+## Development
+
+```sh
+cargo test          # unit tests, and end-to-end tests against real git repositories
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+The end-to-end tests need `git`, and use `gpg` and `ssh-keygen` for the signing tests (they
+skip without them).

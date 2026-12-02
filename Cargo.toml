@@ -1,0 +1,31 @@
+[package]
+name = "curtain-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Keep private development and AI attribution behind the curtain: one private repository, one reviewed public history"
+repository = "https://github.com/fathom-x/curtain"
+rust-version = "1.85"
+publish = false
+
+[[bin]]
+name = "curtain"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+globset = "0.4.22"
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+similar = "3.2.1"
+tempfile = "3.27.0"
+toml = "1.2.3"
+toml_edit = "0.25.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = true

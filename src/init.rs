@@ -1,0 +1,1551 @@
+//! `curtain init`: the setup wizard. It links a private repository to a public one, or
+//! updates an existing link, and writes `curtain.toml` and everything generated from it.
+//!
+//! Every question has a flag, so the wizard is a front end to the same options. Without a
+//! terminal, or with `--yes`, it takes the proposed answers and names the flag for any
+//! required answer it lacks. Nothing is written before the review step, and nothing is ever
+//! pushed.
+use crate::attribution::Agents;
+use crate::config::{self, Config, Policy, Repo, Require, split_identity, valid_name};
+use crate::signing::KeySpec;
+use crate::{agents, check, generated, git, presets, setup};
+use anyhow::{Context, Result, anyhow, bail};
+use std::collections::BTreeMap;
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
+
+#[derive(clap::Args, Debug, Default)]
+pub struct InitArgs {
+    /// Link this private repository to the public repository at URL
+    #[arg(long, value_name = "URL")]
+    pub public: Option<String>,
+    /// Create a new private repository around the public repository at URL
+    #[arg(long, value_name = "URL", conflicts_with = "public")]
+    pub from_public: Option<String>,
+    /// With --from-public: where to create the private repository
+    pub dir: Option<PathBuf>,
+    /// Name of the tree's entry in curtain.toml
+    #[arg(long, value_name = "NAME")]
+    pub tree: Option<String>,
+    /// Where the public tree is mounted
+    #[arg(long, value_name = "DIR")]
+    pub path: Option<String>,
+    /// The public integration branch
+    #[arg(long, value_name = "BRANCH")]
+    pub trunk: Option<String>,
+    /// Regular expression for release-line branches, such as '[0-9]+\.[0-9]+\.x'
+    #[arg(long, value_name = "REGEX")]
+    pub release_lines: Option<String>,
+    /// A public branch that carries releases only; curtain never pushes it
+    #[arg(long, value_name = "BRANCH")]
+    pub release_pointer: Option<String>,
+    /// The URL the sync workflow pushes to with the deploy key
+    #[arg(long, value_name = "URL")]
+    pub upstream_push: Option<String>,
+    /// A person and their public identity: "Name <email>" or key="Name <email>"
+    #[arg(long = "human", value_name = "IDENTITY")]
+    pub humans: Vec<String>,
+    /// An address of a person that must never go public: key=address
+    #[arg(long = "alias", value_name = "KEY=ADDRESS")]
+    pub aliases: Vec<String>,
+    /// A public signing key: key=pgp:FINGERPRINT or key="ssh-ed25519 AAAA..."
+    #[arg(long = "signing-key", value_name = "KEY=SPEC")]
+    pub signing_keys: Vec<String>,
+    /// An agent and its attribution policy: name or name=drop|neutral|keep
+    #[arg(long = "agent", value_name = "NAME[=POLICY]")]
+    pub agents: Vec<String>,
+    /// A pattern that recognises an agent (Rust regex syntax): name=regex
+    #[arg(long = "agent-pattern", value_name = "NAME=REGEX")]
+    pub agent_patterns: Vec<String>,
+    /// The policy for agents nobody listed
+    #[arg(long, value_name = "POLICY")]
+    pub unlisted_agents: Option<Policy>,
+    /// The one line that replaces attribution under the neutral policy
+    #[arg(long, value_name = "TRAILER")]
+    pub neutral_trailer: Option<String>,
+    /// Should all releases be signed? yes sets require = "releases", no sets "none"
+    #[arg(long, value_name = "yes|no", value_parser = yes_no)]
+    pub sign_releases: Option<bool>,
+    /// Which public commits must be signed: none, releases, landed or all
+    #[arg(long, value_name = "RULE", conflicts_with = "sign_releases")]
+    pub require: Option<Require>,
+    /// A name that must not appear in the public tree (the private repository's own is automatic)
+    #[arg(long = "private-name", value_name = "NAME")]
+    pub private_names: Vec<String>,
+    /// Bare tracker numbers (#12) in public commits: forbid or allow
+    #[arg(long, value_name = "forbid|allow")]
+    pub tracker_refs: Option<String>,
+    /// An extra pattern (Rust regex syntax) forbidden in added lines and messages
+    #[arg(long = "forbid-pattern", value_name = "REGEX")]
+    pub forbid_patterns: Vec<String>,
+    /// Write AGENTS.md only, no tool-specific agent files
+    #[arg(long)]
+    pub no_agent_files: bool,
+    /// The URL of the private repository. Inside a clone of the public repository, this
+    /// alone creates the private repository around it, in a sibling directory
+    #[arg(long, visible_alias = "private", value_name = "URL")]
+    pub private_url: Option<String>,
+    /// Take the proposed answers without prompting
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Show what would be written and stop
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+fn yes_no(s: &str) -> Result<bool, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "yes" | "y" | "true" => Ok(true),
+        "no" | "n" | "false" => Ok(false),
+        _ => Err("answer yes or no".into()),
+    }
+}
+
+struct Ui {
+    interactive: bool,
+}
+
+impl Ui {
+    fn line(&self, question: &str, proposed: &str) -> Result<String> {
+        if !self.interactive {
+            return Ok(proposed.to_string());
+        }
+        let mut out = std::io::stderr();
+        if proposed.is_empty() {
+            write!(out, "{question}: ")?;
+        } else {
+            write!(out, "{question} [{proposed}]: ")?;
+        }
+        out.flush()?;
+        let mut answer = String::new();
+        if std::io::stdin().lock().read_line(&mut answer)? == 0 {
+            bail!("no answer (end of input)");
+        }
+        let answer = answer.trim();
+        Ok(if answer.is_empty() {
+            proposed.to_string()
+        } else {
+            answer.to_string()
+        })
+    }
+
+    fn confirm(&self, question: &str, proposed: bool) -> Result<bool> {
+        loop {
+            let a = self.line(
+                &format!("{question} (yes/no)"),
+                if proposed { "yes" } else { "no" },
+            )?;
+            match yes_no(&a) {
+                Ok(b) => return Ok(b),
+                Err(_) => eprintln!("  answer yes or no"),
+            }
+        }
+    }
+
+    /// Asks until `parse` accepts the answer. Without a terminal a bad proposal is an error.
+    fn parsed<T>(
+        &self,
+        question: &str,
+        proposed: &str,
+        parse: impl Fn(&str) -> Result<T>,
+    ) -> Result<T> {
+        loop {
+            let a = self.line(question, proposed)?;
+            match parse(&a) {
+                Ok(v) => return Ok(v),
+                Err(e) if self.interactive => eprintln!("  {e}"),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn step(&self, n: u8, title: &str) {
+        if self.interactive {
+            eprintln!("\n{n}. {title}");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Human {
+    public: String,
+    aliases: Vec<String>,
+    keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AgentEntry {
+    policy: Option<Policy>,
+    patterns: Vec<String>,
+}
+
+/// Everything the wizard decides. `None` leaves an existing value alone.
+#[derive(Debug, Default)]
+struct Answers {
+    tree: String,
+    path: String,
+    upstream: String,
+    trunk: String,
+    release_lines: Option<String>,
+    release_pointer: Option<String>,
+    upstream_push: Option<String>,
+    humans: BTreeMap<String, Human>,
+    agents: BTreeMap<String, AgentEntry>,
+    unlisted: Option<Policy>,
+    neutral: Option<String>,
+    require: Option<Require>,
+    private_names: Vec<String>,
+    tracker_refs: Option<String>,
+    forbid_patterns: Vec<String>,
+    no_agent_files: bool,
+    /// Signing keys given for agents, by agent.
+    agent_keys: BTreeMap<String, Vec<String>>,
+    /// Armored PGP public keys to write under `.curtain/keys/`, by fingerprint.
+    key_files: BTreeMap<String, String>,
+}
+
+fn key_value<'a>(flag: &str, s: &'a str) -> Result<(&'a str, &'a str)> {
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| anyhow!("--{flag} takes KEY=VALUE, not {s:?}"))?;
+    Ok((k.trim(), v.trim()))
+}
+
+/// A short config key for a person: the local part of the address, made safe.
+fn key_for(identity: &str, taken: &BTreeMap<String, Human>) -> String {
+    let (name, email) = split_identity(identity).unwrap_or((identity, identity));
+    let first = name.split_whitespace().next().unwrap_or("").to_lowercase();
+    let local = email.split('@').next().unwrap_or("").to_lowercase();
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect()
+    };
+    let base = [clean(&first), clean(&local)]
+        .into_iter()
+        .find(|k| !k.is_empty())
+        .unwrap_or_else(|| "person".into());
+    let mut key = base.clone();
+    let mut n = 2;
+    while taken.contains_key(&key) || presets::get(&key).is_some() {
+        key = format!("{base}{n}");
+        n += 1;
+    }
+    key
+}
+
+fn parse_identity(s: &str) -> Result<String> {
+    split_identity(s)
+        .map(|(n, e)| format!("{n} <{e}>"))
+        .ok_or_else(|| anyhow!("write an identity as \"Name <email>\", not {s:?}"))
+}
+
+/// The default branch of a remote repository, if it has one.
+fn remote_default_branch(dir: &Path, url: &str) -> Option<String> {
+    let out = git::try_git(dir, ["ls-remote", "--symref", url, "HEAD"])?;
+    out.lines()
+        .find_map(|l| l.strip_prefix("ref: refs/heads/"))
+        .and_then(|l| l.split_whitespace().next())
+        .map(str::to_string)
+}
+
+/// The public signing key git already uses in this clone, as a `signing_keys` entry, with
+/// the armored key for a PGP one.
+fn git_signing_key(dir: &Path) -> Option<(String, Option<String>)> {
+    let key = git::try_git(dir, ["config", "user.signingkey"])?;
+    let format = git::try_git(dir, ["config", "gpg.format"]).unwrap_or_else(|| "openpgp".into());
+    if format == "ssh" {
+        let literal = key.trim_start_matches("key::");
+        let text = if literal.starts_with("ssh-")
+            || literal.starts_with("ecdsa-")
+            || literal.starts_with("sk-")
+        {
+            literal.to_string()
+        } else {
+            let path = match (key.strip_prefix("~/"), std::env::var_os("HOME")) {
+                (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+                _ => PathBuf::from(&key),
+            };
+            let public = if path.extension().is_some_and(|e| e == "pub") {
+                path
+            } else {
+                path.with_extension("pub")
+            };
+            std::fs::read_to_string(public).ok()?
+        };
+        match KeySpec::parse(&text).ok()? {
+            KeySpec::Ssh(k) => Some((k, None)),
+            _ => None,
+        }
+    } else if format == "openpgp" {
+        let (fpr, armored) = export_pgp(&key)?;
+        Some((format!("pgp:{fpr}"), Some(armored)))
+    } else {
+        None
+    }
+}
+
+/// The primary fingerprint and armored public key of a key in the caller's keyring.
+fn export_pgp(id: &str) -> Option<(String, String)> {
+    let out = Command::new("gpg")
+        .args(["--batch", "--with-colons", "--fingerprint", id])
+        .output()
+        .ok()?;
+    let listing = String::from_utf8_lossy(&out.stdout).into_owned();
+    let fpr = listing
+        .lines()
+        .find(|l| l.starts_with("fpr:"))?
+        .split(':')
+        .nth(9)?
+        .to_string();
+    let key = Command::new("gpg")
+        .args(["--batch", "--armor", "--export", &fpr])
+        .output()
+        .ok()?;
+    let armored = String::from_utf8_lossy(&key.stdout).into_owned();
+    (key.status.success() && armored.contains("BEGIN PGP PUBLIC KEY")).then_some((fpr, armored))
+}
+
+/// Agents that left attribution in this repository's recent history.
+fn agents_in_history(root: &Path) -> Vec<String> {
+    let Ok(config) = Config::parse("version = 1\n") else {
+        return vec![];
+    };
+    let Ok(scanner) = Agents::from_config(&config) else {
+        return vec![];
+    };
+    let log = git::try_git(root, ["log", "-300", "--format=%b"]).unwrap_or_default();
+    let mut found = vec![];
+    for line in log.lines() {
+        for hit in scanner.scan(line) {
+            let name = scanner.agents[hit.agent].name.clone();
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+    }
+    found
+}
+
+fn gather(
+    args: &InitArgs,
+    ui: &Ui,
+    root: &Path,
+    existing: Option<&Config>,
+    url: String,
+) -> Result<Answers> {
+    let mut a = Answers {
+        no_agent_files: args.no_agent_files,
+        ..Default::default()
+    };
+    let fresh = existing.is_none();
+
+    // 2. The public tree.
+    ui.step(2, "The public tree");
+    a.tree = match (&args.tree, existing) {
+        (Some(t), _) => t.clone(),
+        (None, Some(c)) if c.tree.len() == 1 => c.tree.keys().next().unwrap().clone(),
+        (None, Some(c)) if c.tree.len() > 1 => {
+            bail!("curtain.toml has several trees; name one with --tree")
+        }
+        _ => "public".into(),
+    };
+    if !valid_name(&a.tree) {
+        bail!("--tree {:?} may only use letters, digits, - and _", a.tree);
+    }
+    let current = existing.and_then(|c| c.tree.get(&a.tree));
+    a.upstream = url;
+    a.path = match (&args.path, current) {
+        (Some(p), _) => p.clone(),
+        (None, Some(t)) => t.path.clone(),
+        _ => ui.line("Where is the public tree mounted?", "public")?,
+    };
+    a.trunk = match (&args.trunk, current) {
+        (Some(t), _) => t.clone(),
+        (None, Some(t)) => t.trunk.clone(),
+        _ => {
+            let proposed =
+                remote_default_branch(root, &a.upstream).unwrap_or_else(|| "main".into());
+            ui.line("Public trunk branch", &proposed)?
+        }
+    };
+    a.release_lines = args.release_lines.clone();
+    a.release_pointer = args.release_pointer.clone();
+    a.upstream_push = args.upstream_push.clone().or_else(|| {
+        // The sync workflow publishes with an SSH deploy key.
+        (fresh || current.is_none())
+            .then(|| crate::ci::slug_of(&a.upstream).map(|s| format!("git@github.com:{s}.git")))
+            .flatten()
+    });
+
+    // 3. People.
+    ui.step(3, "People: who may appear in public history");
+    if let Some(c) = existing {
+        for (name, h) in c.humans() {
+            a.humans.insert(
+                name.clone(),
+                Human {
+                    public: h.public.clone().unwrap_or_default(),
+                    aliases: h.aliases.clone(),
+                    keys: h.signing_keys.clone(),
+                },
+            );
+        }
+    }
+    for h in &args.humans {
+        let (key, identity) = match h.split_once('=') {
+            Some((k, v)) if !k.contains('<') => (Some(k.trim().to_string()), v.trim()),
+            _ => (None, h.as_str()),
+        };
+        let public = parse_identity(identity).context("--human")?;
+        let key = key
+            .or_else(|| {
+                a.humans
+                    .iter()
+                    .find(|(_, x)| x.public == public)
+                    .map(|(k, _)| k.clone())
+            })
+            .unwrap_or_else(|| key_for(&public, &a.humans));
+        if !valid_name(&key) {
+            bail!("--human key {key:?} may only use letters, digits, - and _");
+        }
+        a.humans.entry(key).or_default().public = public;
+    }
+    let me = match (
+        git::try_git(root, ["config", "user.name"]),
+        git::try_git(root, ["config", "user.email"]),
+    ) {
+        (Some(n), Some(e)) => Some(format!("{n} <{e}>")),
+        _ => None,
+    };
+    if a.humans.is_empty() && !ui.interactive {
+        // The proposed answer is whoever git commits as in this clone.
+        let public = me
+            .as_deref()
+            .and_then(|m| parse_identity(m).ok())
+            .ok_or_else(|| {
+                anyhow!("at least one person is required: pass --human \"Name <email>\"")
+            })?;
+        let key = key_for(&public, &a.humans);
+        a.humans.entry(key).or_default().public = public;
+    }
+    if a.humans.is_empty() {
+        loop {
+            let proposed = if a.humans.is_empty() {
+                me.clone().unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let public = ui.parsed(
+                "Public identity of a person (Name <email>)",
+                &proposed,
+                parse_identity,
+            )?;
+            let key = ui.parsed("  Short name for them", &key_for(&public, &a.humans), |k| {
+                if valid_name(k) {
+                    Ok(k.to_string())
+                } else {
+                    bail!("letters, digits, - and _ only")
+                }
+            })?;
+            let aliases = ui.line(
+                "  Addresses of theirs that must never go public (comma-separated)",
+                "",
+            )?;
+            let human = a.humans.entry(key).or_default();
+            human.public = public;
+            human.aliases = split_list(&aliases);
+            if !ui.confirm("Add another person?", false)? {
+                break;
+            }
+        }
+    }
+    for al in &args.aliases {
+        let (key, address) = key_value("alias", al)?;
+        let people = names(&a.humans);
+        let human = a
+            .humans
+            .get_mut(key)
+            .ok_or_else(|| anyhow!("--alias {key}=...: no person {key:?} (people: {people})"))?;
+        if !human.aliases.iter().any(|x| x == address) {
+            human.aliases.push(address.to_string());
+        }
+    }
+    for sk in &args.signing_keys {
+        let (key, spec) = key_value("signing-key", sk)?;
+        let parsed = KeySpec::parse(spec).context("--signing-key")?;
+        let entry = match &parsed {
+            KeySpec::Pgp(fpr) => {
+                if !root.join(KeySpec::key_file(fpr)).is_file() {
+                    let (_, armored) = export_pgp(fpr).ok_or_else(|| {
+                        anyhow!(
+                            "--signing-key {key}=pgp:{fpr}: that key is not in your gpg keyring. \
+                             Import it, or put its armored public key at {}",
+                            KeySpec::key_file(fpr)
+                        )
+                    })?;
+                    a.key_files.insert(fpr.clone(), armored);
+                }
+                format!("pgp:{fpr}")
+            }
+            KeySpec::Ssh(k) => k.clone(),
+        };
+        if let Some(h) = a.humans.get_mut(key) {
+            if !h.keys.contains(&entry) {
+                h.keys.push(entry);
+            }
+        } else {
+            // An agent's key: recorded on its entry below.
+            a.agents.entry(key.to_string()).or_insert(AgentEntry {
+                policy: None,
+                patterns: vec![],
+            });
+            a.agent_keys.entry(key.to_string()).or_default().push(entry);
+        }
+    }
+    // Propose the key git already signs with here, for the person running the wizard.
+    if fresh && args.signing_keys.is_empty() {
+        let mine = me.as_ref().and_then(|m| {
+            a.humans
+                .iter()
+                .find(|(_, h)| &h.public == m)
+                .map(|(k, _)| k.clone())
+        });
+        if let (Some(key), Some((entry, armored))) = (mine, git_signing_key(root))
+            && ui.confirm(
+                &format!(
+                    "git signs with {}. List it as {key}'s signing key?",
+                    clip(&entry)
+                ),
+                true,
+            )?
+        {
+            if let (Some(fpr), Some(armored)) = (entry.strip_prefix("pgp:"), armored) {
+                a.key_files.insert(fpr.to_string(), armored);
+            }
+            a.humans.get_mut(&key).unwrap().keys.push(entry);
+        }
+    }
+    let any_key = a.humans.values().any(|h| !h.keys.is_empty());
+    a.require = match (args.require, args.sign_releases) {
+        (Some(r), _) => Some(r),
+        (None, Some(yes)) => Some(if yes {
+            Require::Releases
+        } else {
+            Require::None
+        }),
+        _ if fresh => Some(if ui.confirm("Should all releases be signed?", any_key)? {
+            Require::Releases
+        } else {
+            Require::None
+        }),
+        _ => None,
+    };
+    if matches!(a.require, Some(r) if r != Require::None) && !any_key {
+        eprintln!(
+            "curtain init: signing is required but nobody has a signing key yet; add one with \
+             --signing-key KEY=SPEC before the first release"
+        );
+    }
+
+    // 4. Agents.
+    ui.step(
+        4,
+        "Agents: which ones work here, and what happens to their attribution",
+    );
+    if let Some(c) = existing {
+        for (name, ag) in c.agents() {
+            a.agents.entry(name.clone()).or_insert(AgentEntry {
+                policy: ag.attribution,
+                patterns: ag.patterns.clone(),
+            });
+        }
+    }
+    let listed_before = a.agents.len();
+    for ag in &args.agents {
+        let (name, policy) = match ag.split_once('=') {
+            Some((n, p)) => (
+                n.trim(),
+                Some(p.trim().parse::<Policy>().context("--agent")?),
+            ),
+            None => (ag.trim(), None),
+        };
+        if !valid_name(name) {
+            bail!("--agent {name:?} may only use letters, digits, - and _");
+        }
+        if a.humans.contains_key(name) {
+            bail!("--agent {name}: {name} is already a person in curtain.toml");
+        }
+        let e = a.agents.entry(name.to_string()).or_insert(AgentEntry {
+            policy: None,
+            patterns: vec![],
+        });
+        e.policy = policy.or(e.policy);
+    }
+    for ap in &args.agent_patterns {
+        let (name, pattern) = key_value("agent-pattern", ap)?;
+        regex::Regex::new(pattern)
+            .with_context(|| format!("--agent-pattern {name}: {pattern:?}"))?;
+        let e = a.agents.get_mut(name).ok_or_else(|| {
+            anyhow!("--agent-pattern {name}=...: list the agent with --agent {name}")
+        })?;
+        if !e.patterns.iter().any(|p| p == pattern) {
+            e.patterns.push(pattern.to_string());
+        }
+    }
+    if fresh && args.agents.is_empty() && listed_before == 0 {
+        let mut proposed: Vec<String> = presets::detect_in_repo(root)
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for name in agents_in_history(root) {
+            if !proposed.contains(&name) {
+                proposed.push(name);
+            }
+        }
+        let answer = ui.line(
+            &format!(
+                "Which agents work here? (comma-separated; known: {})",
+                presets::names().join(", ")
+            ),
+            &proposed.join(", "),
+        )?;
+        for name in split_list(&answer) {
+            if !valid_name(&name) || a.humans.contains_key(&name) {
+                bail!("{name:?} is not usable as an agent name");
+            }
+            let policy = ui.parsed(
+                &format!("  Attribution of {name} in public commits (drop, neutral, keep)"),
+                "drop",
+                |s| s.parse::<Policy>(),
+            )?;
+            let mut patterns = vec![];
+            if presets::get(&name).is_none() {
+                let p = ui.line(
+                    &format!("  {name} is not an agent curtain knows. A regex that recognises it"),
+                    "",
+                )?;
+                if p.is_empty() {
+                    bail!(
+                        "an agent curtain does not know needs a pattern: --agent-pattern {name}=REGEX"
+                    );
+                }
+                regex::Regex::new(&p).context("that pattern")?;
+                patterns.push(p);
+            }
+            a.agents.insert(
+                name,
+                AgentEntry {
+                    policy: Some(policy),
+                    patterns,
+                },
+            );
+        }
+    }
+    a.unlisted = match (args.unlisted_agents, fresh) {
+        (Some(p), _) => Some(p),
+        (None, true) => Some(ui.parsed(
+            "Attribution of agents nobody listed (drop, neutral, keep)",
+            "drop",
+            |s| s.parse::<Policy>(),
+        )?),
+        _ => None,
+    };
+    let default_policy = existing.map(|c| c.attribution.default).unwrap_or_default();
+    let neutral_used = a.unlisted == Some(Policy::Neutral)
+        || a.agents
+            .values()
+            .any(|e| e.policy.unwrap_or(default_policy) == Policy::Neutral);
+    let have_neutral = existing.and_then(|c| c.attribution.neutral_trailer.clone());
+    a.neutral = match (&args.neutral_trailer, neutral_used, have_neutral) {
+        (Some(t), _, _) => Some(t.clone()),
+        (None, true, None) => {
+            if !ui.interactive {
+                bail!(
+                    "the neutral policy needs --neutral-trailer \"Co-authored-by: AI <address the project owns>\""
+                );
+            }
+            Some(ui.parsed(
+                "The neutral line (Co-authored-by: Name <address the project owns>)",
+                "",
+                |s| {
+                    let ok = s.to_ascii_lowercase().starts_with("co-authored-by: ")
+                        && split_identity(&s["co-authored-by: ".len()..]).is_some();
+                    if ok {
+                        Ok(s.to_string())
+                    } else {
+                        bail!("write it as Co-authored-by: Name <email>")
+                    }
+                },
+            )?)
+        }
+        _ => None,
+    };
+
+    // 5. Rules.
+    ui.step(5, "Rules: what must not appear in the public tree");
+    a.private_names = args.private_names.clone();
+    a.forbid_patterns = args.forbid_patterns.clone();
+    for p in &a.forbid_patterns {
+        regex::Regex::new(p).with_context(|| format!("--forbid-pattern {p:?}"))?;
+    }
+    if fresh && args.private_names.is_empty() {
+        let own = git::try_git(root, ["remote", "get-url", "origin"])
+            .as_deref()
+            .and_then(check::repo_name);
+        let question = match &own {
+            Some(own) => format!(
+                "Private names to forbid besides {own:?}, which is automatic (comma-separated)"
+            ),
+            None => "Private names to forbid; this repository's own is automatic (comma-separated)"
+                .into(),
+        };
+        a.private_names = split_list(&ui.line(&question, "")?);
+    }
+    a.tracker_refs = match (&args.tracker_refs, fresh) {
+        (Some(t), _) => Some(t.clone()),
+        (None, true) => Some(ui.line(
+            "Bare tracker numbers like #12 in public commits (forbid, allow)",
+            "forbid",
+        )?),
+        _ => None,
+    };
+    if let Some(t) = &a.tracker_refs
+        && t != "forbid"
+        && t != "allow"
+    {
+        bail!("tracker numbers are either forbid or allow, not {t:?}");
+    }
+
+    // 6. Agent files.
+    ui.step(6, "Agent files");
+    let with_files: Vec<&String> = a
+        .agents
+        .keys()
+        .filter(|n| presets::get(n).is_some())
+        .collect();
+    if fresh && !a.no_agent_files && !with_files.is_empty() && ui.interactive {
+        let list: Vec<&str> = with_files.iter().map(|s| s.as_str()).collect();
+        a.no_agent_files = !ui.confirm(
+            &format!(
+                "AGENTS.md is always written. Also write the tool-specific files for {}?",
+                list.join(", ")
+            ),
+            true,
+        )?;
+    }
+    Ok(a)
+}
+
+fn names(humans: &BTreeMap<String, Human>) -> String {
+    humans.keys().cloned().collect::<Vec<_>>().join(", ")
+}
+
+fn split_list(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
+fn clip(s: &str) -> String {
+    if s.len() > 44 {
+        format!("{}...", &s[..44])
+    } else {
+        s.to_string()
+    }
+}
+
+// ---- Editing curtain.toml in place ---------------------------------------------------------
+
+const HEADER: &str = "\
+# Curtain: what is private, what is public, and who may appear in public history.
+# This file lives in the private repository and is never published. Everything curtain
+# writes (the agent files, the workflows, the hooks) is generated from it.
+#   curtain init     change these answers through the wizard
+#   curtain agents   regenerate the agent files after an edit by hand
+version = 1
+";
+
+fn table<'a>(doc: &'a mut DocumentMut, path: &[&str], comment: &str) -> &'a mut Table {
+    let mut t = doc.as_table_mut();
+    for (i, key) in path.iter().enumerate() {
+        let last = i + 1 == path.len();
+        if !t.contains_key(key) {
+            let mut new = Table::new();
+            if last {
+                if !comment.is_empty() {
+                    let lines: Vec<String> = comment.lines().map(|l| format!("# {l}")).collect();
+                    new.decor_mut()
+                        .set_prefix(format!("\n{}\n", lines.join("\n")));
+                }
+            } else {
+                new.set_implicit(true);
+            }
+            t.insert(key, Item::Table(new));
+        }
+        t = t[key].as_table_mut().expect("a table");
+    }
+    t
+}
+
+/// Sets a key only when its value differs, keeping the comment beside an existing value.
+fn set(t: &mut Table, key: &str, new: Value) {
+    match t.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            let same = match (&*old, &new) {
+                (Value::Array(a), Value::Array(b)) => {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b.iter())
+                            .all(|(x, y)| x.as_str() == y.as_str() && x.as_str().is_some())
+                }
+                (a, b) => {
+                    (a.as_str().is_some() && a.as_str() == b.as_str())
+                        || (a.as_bool().is_some() && a.as_bool() == b.as_bool())
+                }
+            };
+            if !same {
+                let decor = old.decor().clone();
+                *old = new;
+                *old.decor_mut() = decor;
+            }
+        }
+        None => {
+            t.insert(key, Item::Value(new));
+        }
+    }
+}
+
+fn strings(list: &[String]) -> Value {
+    let mut a = Array::new();
+    for s in list {
+        a.push(s.as_str());
+    }
+    Value::Array(a)
+}
+
+/// Adds the items of `add` that an existing array lacks; never removes one.
+fn extend(t: &mut Table, key: &str, add: &[String]) {
+    let mut all: Vec<String> = t
+        .get(key)
+        .and_then(Item::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let before = all.len();
+    for s in add {
+        if !all.contains(s) {
+            all.push(s.clone());
+        }
+    }
+    if all.len() != before || (!t.contains_key(key) && !add.is_empty()) {
+        set(t, key, strings(&all));
+    }
+}
+
+fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
+    if fresh {
+        let t = table(
+            doc,
+            &["curtain"],
+            "The curtain release this project runs. Hooks, CI and agent sessions refuse any other,\n\
+             and .curtain/install.sh downloads it and checks the SHA-256 recorded here.\n\
+             `curtain pin` updates both.",
+        );
+        set(t, "version", config::VERSION.into());
+    }
+    let t = table(
+        doc,
+        &["tree", &a.tree],
+        "A public tree: a submodule whose history is staged here, under staging_prefix, and\n\
+         published to upstream by the sync workflow.",
+    );
+    set(t, "path", a.path.as_str().into());
+    if !t.contains_key("staging_prefix") {
+        set(t, "staging_prefix", format!("{}/", a.path).into());
+    }
+    set(t, "upstream", a.upstream.as_str().into());
+    if let Some(p) = &a.upstream_push {
+        set(t, "upstream_push", p.as_str().into());
+    }
+    set(t, "trunk", a.trunk.as_str().into());
+    if let Some(r) = &a.release_lines {
+        set(t, "release_lines", r.as_str().into());
+    }
+    if let Some(r) = &a.release_pointer {
+        set(t, "release_pointer", r.as_str().into());
+    }
+
+    let mut first = !doc.as_table().contains_key("contributors");
+    let mut comment = || {
+        let c = if first {
+            "Who may appear in public history, and how. A human commits under `public`;\n\
+             CURTAIN_IDENTITY picks one per clone. An agent is recognised by a built-in preset\n\
+             or its own patterns, and its attribution is dropped, made neutral, or kept."
+        } else {
+            ""
+        };
+        first = false;
+        c
+    };
+    for (key, h) in &a.humans {
+        let t = table(doc, &["contributors", key], comment());
+        set(t, "kind", "human".into());
+        set(t, "public", h.public.as_str().into());
+        extend(t, "aliases", &h.aliases);
+        extend(t, "signing_keys", &h.keys);
+    }
+    for (key, e) in &a.agents {
+        let t = table(doc, &["contributors", key], comment());
+        set(t, "kind", "agent".into());
+        extend(t, "patterns", &e.patterns);
+        if let Some(p) = e.policy {
+            set(t, "attribution", p.as_str().into());
+        } else if !t.contains_key("attribution") {
+            set(t, "attribution", "drop".into());
+        }
+        if let Some(keys) = a.agent_keys.get(key) {
+            extend(t, "signing_keys", keys);
+        }
+    }
+
+    if fresh || a.unlisted.is_some() || a.neutral.is_some() {
+        let t = table(
+            doc,
+            &["attribution"],
+            "default: for an agent entry that sets no policy. unlisted_agents: the built-in\n\
+             presets still catch agents nobody listed. neutral_trailer: the one line the\n\
+             neutral policy leaves, at an address the project owns.",
+        );
+        if fresh {
+            set(t, "default", "drop".into());
+        }
+        if let Some(p) = a.unlisted {
+            set(t, "unlisted_agents", p.as_str().into());
+        }
+        if let Some(n) = &a.neutral {
+            set(t, "neutral_trailer", n.as_str().into());
+        }
+    }
+
+    if fresh
+        || !a.private_names.is_empty()
+        || !a.forbid_patterns.is_empty()
+        || a.tracker_refs.is_some()
+    {
+        let t = table(
+            doc,
+            &["rules"],
+            "What `curtain check` refuses in a public commit. Patterns use Rust regex syntax\n\
+             (no lookaround). The private repository's own name is always a private name.",
+        );
+        if fresh {
+            set(t, "committer_matches_author", true.into());
+            set(t, "dates_match", true.into());
+        }
+        if let Some(tr) = &a.tracker_refs {
+            set(t, "tracker_refs", tr.as_str().into());
+        }
+        if fresh {
+            set(t, "private_names", strings(&a.private_names));
+            set(t, "forbid_patterns", strings(&a.forbid_patterns));
+            set(t, "forbid_paths", strings(&config::default_forbid_paths()));
+            set(t, "warn_paths", strings(&[]));
+        } else {
+            extend(t, "private_names", &a.private_names);
+            extend(t, "forbid_patterns", &a.forbid_patterns);
+        }
+    }
+
+    if let Some(r) = a.require {
+        let t = table(
+            doc,
+            &["signing"],
+            "Which public commits must carry a listed person's signature:\n\
+             none | releases | landed | all. `curtain verify <ref>` checks a release commit.",
+        );
+        set(t, "require", r.as_str().into());
+    }
+    if a.no_agent_files {
+        let t = table(
+            doc,
+            &["agents"],
+            "Which agents get a tool-specific instruction file beside AGENTS.md.",
+        );
+        set(t, "files", strings(&[]));
+    }
+}
+
+fn diff(old: &str, new: &str, name: &str) -> String {
+    similar::TextDiff::from_lines(old, new)
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a/{name}"), &format!("b/{name}"))
+        .to_string()
+}
+
+fn write_file(root: &Path, rel: &str, content: &str, executable: bool) -> Result<bool> {
+    let path = root.join(rel);
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(content) {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, content).with_context(|| format!("could not write {rel}"))?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let _ = executable;
+    Ok(true)
+}
+
+/// Everything generated from the config, besides the config: (path, contents, executable).
+pub fn generated_files(root: &Path, config: &Config) -> Result<Vec<(String, String, bool)>> {
+    let mut files = vec![(
+        generated::INSTALL_PATH.to_string(),
+        generated::install_script(),
+        true,
+    )];
+    for (path, text) in generated::workflows(config) {
+        files.push((path, text, false));
+    }
+    for (path, text) in agents::planned(root, config)? {
+        files.push((path, text, false));
+    }
+    Ok(files)
+}
+
+/// Mounts the public tree: a git repository at its path with both remotes, the staging trunk
+/// checked out at the public trunk's head, and the submodule recorded (staged, not committed).
+fn link_tree(repo: &Repo, name: &str, private_name: Option<String>) -> Result<bool> {
+    let tree = &repo.config.tree[name];
+    let dir = repo.tree_path(tree);
+    let root = &repo.root;
+    if !dir.join(".git").exists() {
+        if setup::recorded_pointer(repo, tree).is_some() {
+            setup::checkout(repo, tree)?;
+            return Ok(true);
+        }
+        if dir.exists() && std::fs::read_dir(&dir)?.next().is_some() {
+            bail!(
+                "{}/ exists and is not a git repository. Converting a repository whose product \
+                 code sits beside private files is not supported yet: move it aside, or choose \
+                 another --path",
+                tree.path
+            );
+        }
+        std::fs::create_dir_all(&dir)?;
+        git::git(root, ["init", "-q", &tree.path])?;
+    }
+    let key = format!("submodule.{}", tree.path);
+    if git::try_git(root, ["config", "-f", ".gitmodules", &format!("{key}.url")]).is_none() {
+        // The submodule's URL is the private repository itself: its staging branches hold
+        // the tree's history before it is public.
+        let private = private_name
+            .or_else(|| {
+                root.canonicalize()
+                    .ok()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            })
+            .unwrap_or_else(|| "private".into());
+        git::git(
+            root,
+            [
+                "config",
+                "-f",
+                ".gitmodules",
+                &format!("{key}.path"),
+                &tree.path,
+            ],
+        )?;
+        git::git(
+            root,
+            [
+                "config",
+                "-f",
+                ".gitmodules",
+                &format!("{key}.url"),
+                &format!("../{private}"),
+            ],
+        )?;
+        git::git(root, ["add", ".gitmodules"])?;
+    }
+    setup::checkout(repo, tree)?;
+    let prefix = tree.prefix();
+    let unborn = git::rev(&dir, "HEAD").is_none();
+    let public_trunk = format!("upstream/{}", tree.trunk);
+    if unborn && git::rev(&dir, &public_trunk).is_some() {
+        let staged = format!("origin/{prefix}{}", tree.trunk);
+        let start = if git::rev(&dir, &staged).is_some() {
+            staged
+        } else {
+            public_trunk
+        };
+        git::git(
+            &dir,
+            [
+                "checkout",
+                "--quiet",
+                "--no-track",
+                "-B",
+                &format!("{prefix}{}", tree.trunk),
+                &start,
+            ],
+        )?;
+    }
+    let has_commit = git::rev(&dir, "HEAD").is_some();
+    if has_commit {
+        git::git(root, ["add", "--", &tree.path])?;
+        let _ = git::git(root, ["submodule", "absorbgitdirs", "--", &tree.path]);
+    }
+    Ok(has_commit)
+}
+
+pub fn run(args: InitArgs) -> Result<()> {
+    let ui = Ui {
+        interactive: !args.yes && std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+    };
+    let cwd = std::env::current_dir()?;
+    if args.dir.is_some() && args.from_public.is_none() {
+        bail!("a directory argument goes with --from-public");
+    }
+
+    // 1. Direction.
+    ui.step(1, "Direction");
+    let here = git::try_git(&cwd, ["rev-parse", "--show-toplevel"]).map(PathBuf::from);
+    let linked = config::find_root(&cwd).ok();
+    let mut from_public = args.from_public.clone();
+    // The public repository this clone tracks, when this is not a private repository.
+    let here_url = match (&here, &linked) {
+        (Some(top), None) => git::try_git(top, ["remote", "get-url", "origin"]),
+        _ => None,
+    };
+    if from_public.is_none() && args.public.is_none() && args.private_url.is_some() {
+        // --private-url alone, inside a clone of the public repository.
+        from_public = Some(here_url.clone().ok_or_else(|| {
+            anyhow!(
+                "--private-url alone works inside a clone of the public repository with an \
+                 `origin` remote; elsewhere pass --from-public <url> as well"
+            )
+        })?);
+    }
+    if from_public.is_none() && args.public.is_none() && linked.is_none() {
+        if !ui.interactive {
+            bail!(
+                "pass --public <url> inside the private repository, or --from-public <url> [dir] \
+                 to create a private repository around a public one"
+            );
+        }
+        if !ui.confirm(
+            "Is this the private repository? (no creates a new private one around a public one)",
+            here.is_some(),
+        )? {
+            let proposed = here_url.clone().unwrap_or_default();
+            from_public = Some(ui.parsed("Public repository URL", &proposed, |s| {
+                if s.is_empty() {
+                    bail!("a URL is required")
+                } else {
+                    Ok(s.to_string())
+                }
+            })?);
+        }
+    }
+    let (root, created) = match &from_public {
+        Some(url) => {
+            let dir = match &args.dir {
+                Some(d) => d.clone(),
+                None => {
+                    let name = args
+                        .private_url
+                        .as_deref()
+                        .and_then(check::repo_name)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "{}-internal",
+                                check::repo_name(url).unwrap_or_else(|| "project".into())
+                            )
+                        });
+                    // Never inside the public clone: beside it.
+                    let proposed = match here.as_deref().and_then(Path::parent) {
+                        Some(parent) => parent.join(&name),
+                        None => PathBuf::from(&name),
+                    };
+                    PathBuf::from(ui.line(
+                        "Directory for the new private repository",
+                        &proposed.to_string_lossy(),
+                    )?)
+                }
+            };
+            if let Some(top) = &here
+                && let Ok(top) = top.canonicalize()
+                && cwd.join(&dir).starts_with(&top)
+                && !dir.join(".git").exists()
+            {
+                bail!(
+                    "{} is inside the clone at {}: the private repository goes beside the \
+                     public one, not in it",
+                    dir.display(),
+                    top.display()
+                );
+            }
+            let created = !dir.join(".git").exists();
+            if created {
+                std::fs::create_dir_all(&dir)?;
+                git::git(
+                    &cwd,
+                    [
+                        std::ffi::OsStr::new("init"),
+                        "-q".as_ref(),
+                        "-b".as_ref(),
+                        "main".as_ref(),
+                        dir.as_os_str(),
+                    ],
+                )?;
+            }
+            (dir.canonicalize()?, created)
+        }
+        None => match linked.or(here) {
+            Some(root) => (root, false),
+            None => bail!("{} is not inside a git repository", cwd.display()),
+        },
+    };
+    let old_text = std::fs::read_to_string(root.join(config::FILE)).ok();
+    let existing = old_text.as_deref().map(Config::parse).transpose()?;
+    let url = match from_public.or(args.public.clone()) {
+        Some(u) => u,
+        None => match &existing {
+            Some(c) => {
+                let (_, t) = c.tree(args.tree.as_deref())?;
+                t.upstream.clone()
+            }
+            None => ui.parsed("Public repository URL", "", |s| {
+                if s.is_empty() {
+                    bail!("a URL is required")
+                } else {
+                    Ok(s.to_string())
+                }
+            })?,
+        },
+    };
+
+    let answers = gather(&args, &ui, &root, existing.as_ref(), url)?;
+    let fresh = existing.is_none();
+    let mut doc: DocumentMut = old_text
+        .clone()
+        .unwrap_or_else(|| HEADER.to_string())
+        .parse()
+        .map_err(|e| anyhow!("{}: {e}", config::FILE))?;
+    apply(&mut doc, &answers, fresh);
+    let new_text = doc.to_string();
+    let new_config =
+        Config::parse(&new_text).context("the answers do not make a valid curtain.toml")?;
+
+    // 7. Review.
+    ui.step(7, "Review");
+    let mut files: Vec<(String, String, bool)> = answers
+        .key_files
+        .iter()
+        .map(|(fpr, armored)| (KeySpec::key_file(fpr), armored.clone(), false))
+        .collect();
+    files.extend(generated_files(&root, &new_config)?);
+    let changed: Vec<&(String, String, bool)> = files
+        .iter()
+        .filter(|(p, c, _)| {
+            std::fs::read_to_string(root.join(p)).ok().as_deref() != Some(c.as_str())
+        })
+        .collect();
+    let config_changed = old_text.as_deref() != Some(new_text.as_str());
+    if config_changed {
+        print!(
+            "{}",
+            diff(old_text.as_deref().unwrap_or(""), &new_text, config::FILE)
+        );
+    } else {
+        println!("{}: no change", config::FILE);
+    }
+    let tree = &new_config.tree[&answers.tree];
+    let mounted = root.join(&tree.path).join(".git").exists();
+    println!("\nIn {}:", root.display());
+    if config_changed {
+        println!("  write   {}", config::FILE);
+    }
+    for (path, _, _) in &changed {
+        println!("  write   {path}");
+    }
+    if !mounted {
+        println!(
+            "  mount   {}/ as a submodule tracking {}",
+            tree.path, tree.upstream
+        );
+    }
+    println!("  setup   remotes, identity and hooks in {}/", tree.path);
+    println!("Nothing is committed and nothing is pushed.");
+    if args.dry_run {
+        if created {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        return Ok(());
+    }
+    if ui.interactive && !ui.confirm("\nWrite this?", true)? {
+        if created {
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        bail!("nothing written");
+    }
+
+    if config_changed {
+        std::fs::write(root.join(config::FILE), &new_text)?;
+    }
+    for (path, content, executable) in &files {
+        write_file(&root, path, content, *executable)?;
+    }
+    let repo = Repo {
+        root: root.clone(),
+        config: new_config,
+    };
+    if let Some(private) = &args.private_url
+        && git::try_git(&root, ["remote", "get-url", "origin"]).is_none()
+    {
+        git::git(&root, ["remote", "add", "origin", private])?;
+    }
+    let private_name = args
+        .private_url
+        .as_deref()
+        .or(git::try_git(&root, ["remote", "get-url", "origin"]).as_deref())
+        .and_then(check::repo_name);
+    let has_commit = link_tree(&repo, &answers.tree, private_name)?;
+
+    // The person running the wizard is known: use their identity for this clone.
+    let me = git::try_git(&root, ["config", "user.email"]).unwrap_or_default();
+    let identity = std::env::var("CURTAIN_IDENTITY")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let mine: Vec<_> = repo
+                .config
+                .humans()
+                .filter(|(_, c)| {
+                    c.public
+                        .as_deref()
+                        .and_then(split_identity)
+                        .is_some_and(|(_, e)| e == me)
+                })
+                .collect();
+            match (mine.as_slice(), repo.config.humans().count()) {
+                ([(name, _)], _) => Some(name.to_string()),
+                (_, 1) => repo.config.humans().next().map(|(n, _)| n.clone()),
+                _ => None,
+            }
+        });
+    let setup_note = match setup::run(&repo, identity.as_deref()) {
+        Ok(()) => None,
+        Err(e) => Some(format!("{e:#}")),
+    };
+
+    let tree = &repo.config.tree[&answers.tree];
+    let (p, prefix, trunk) = (&tree.path, tree.prefix(), &tree.trunk);
+    // An empty public repository: a pull request needs a base branch, so the staging trunk
+    // starts with an empty first commit under the identity setup just configured.
+    let mut started_empty = false;
+    if !has_commit && setup_note.is_none() {
+        let dir = repo.tree_path(tree);
+        git::git(
+            &dir,
+            [
+                "checkout",
+                "--quiet",
+                "--orphan",
+                &format!("{prefix}{trunk}"),
+            ],
+        )?;
+        git::git(
+            &dir,
+            ["commit", "--quiet", "--allow-empty", "-m", "Initial commit"],
+        )?;
+        git::git(&root, ["add", "--", p])?;
+        let _ = git::git(&root, ["submodule", "absorbgitdirs", "--", p]);
+        started_empty = true;
+    }
+    println!("\nWhat is left, by hand:");
+    let mut n = 0;
+    let mut step = |text: String| {
+        n += 1;
+        println!("  {n}. {text}");
+    };
+    if let Some(note) = setup_note {
+        step(format!("Finish the setup of this clone: {note}"));
+    }
+    if git::try_git(&root, ["remote", "get-url", "origin"]).is_none() {
+        step(
+            "Create the private repository on GitHub, add it as `origin`, and run `curtain setup`."
+                .into(),
+        );
+    }
+    step("Review the changes, commit them and push the private repository.".into());
+    if started_empty {
+        step(format!(
+            "The public repository is empty, so {p}/ starts with an empty first commit on \
+             {prefix}{trunk}. Create the staging trunk from it: git -C {p} push origin {prefix}{trunk}"
+        ));
+    } else if has_commit {
+        step(format!(
+            "Create the staging trunk: git -C {p} push origin {prefix}{trunk}"
+        ));
+    } else {
+        step(format!(
+            "The public repository is empty: once this clone is set up, make an empty first \
+             commit on {prefix}{trunk} in {p}/, push it, and `git add {p}` here."
+        ));
+    }
+    step(format!(
+        "Add a branch ruleset on {prefix}*: restrict updates and block force pushes, with \
+         \"Deploy keys\" as the only bypass (leave Repository admin off). It also keeps the \
+         merge button disabled. Then require the `curtain-gate` status on {prefix}{trunk}{}.",
+        if tree.release_lines.is_some() {
+            " and the release lines"
+        } else {
+            ""
+        }
+    ));
+    step(
+        "Add an SSH deploy key with write access to this private repository, and store its \
+         private half as the secret CURTAIN_STAGING_KEY of an environment named \
+         `curtain-staging` that only the default branch can use. Land and sync push with it."
+            .into(),
+    );
+    step(format!(
+        "Add a second, separate deploy key with write access to {}, and store its private \
+         half as the secret CURTAIN_PUBLISH_KEY of an environment named `curtain-publish`.",
+        tree.upstream
+    ));
+    step("Turn publishing on: set the repository variable CURTAIN_PUBLISH to \"true\".".into());
+    if repo.config.curtain.sha256.is_empty() {
+        step("Record the release checksums CI installs from: curtain pin".into());
+    }
+    println!(
+        "`curtain doctor` checks the repository settings. Each other clone runs `CURTAIN_IDENTITY=<name> curtain setup`."
+    );
+    Ok(())
+}
+
+/// `curtain agents`: regenerates the agent files, and the other generated files with them.
+pub fn regenerate(repo: &Repo) -> Result<()> {
+    let mut written = vec![];
+    for (path, content, executable) in generated_files(&repo.root, &repo.config)? {
+        if write_file(&repo.root, &path, &content, executable)? {
+            written.push(path);
+        }
+    }
+    if written.is_empty() {
+        println!("curtain agents: everything is up to date");
+    }
+    for path in written {
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answers() -> Answers {
+        let mut a = Answers {
+            tree: "public".into(),
+            path: "public".into(),
+            upstream: "https://github.com/acme/widget".into(),
+            trunk: "main".into(),
+            unlisted: Some(Policy::Drop),
+            require: Some(Require::None),
+            tracker_refs: Some("forbid".into()),
+            ..Default::default()
+        };
+        a.humans.insert(
+            "ada".into(),
+            Human {
+                public: "Ada <ada@acme.example>".into(),
+                ..Default::default()
+            },
+        );
+        a.agents.insert(
+            "claude".into(),
+            AgentEntry {
+                policy: Some(Policy::Drop),
+                patterns: vec![],
+            },
+        );
+        a
+    }
+
+    #[test]
+    fn a_fresh_file_is_valid_and_ordered() {
+        let mut doc: DocumentMut = HEADER.parse().unwrap();
+        apply(&mut doc, &answers(), true);
+        let text = doc.to_string();
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.tree["public"].upstream, "https://github.com/acme/widget");
+        assert_eq!(c.curtain.version.as_deref(), Some(config::VERSION));
+        let order: Vec<usize> = [
+            "[curtain]",
+            "[tree.public]",
+            "[contributors.ada]",
+            "[contributors.claude]",
+            "[attribution]",
+            "[rules]",
+            "[signing]",
+        ]
+        .iter()
+        .map(|h| {
+            text.find(h)
+                .unwrap_or_else(|| panic!("{h} missing in\n{text}"))
+        })
+        .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
+    }
+
+    #[test]
+    fn an_update_changes_only_what_was_answered() {
+        let mut doc: DocumentMut = HEADER.parse().unwrap();
+        apply(&mut doc, &answers(), true);
+        let edited = doc
+            .to_string()
+            .replace("trunk = \"main\"", "trunk = \"main\" # the only branch")
+            .replace(
+                "[signing]",
+                "[signing]\nfuture_key = 1 # unknown to this version",
+            );
+        let mut doc: DocumentMut = edited.parse().unwrap();
+        let mut a = answers();
+        a.unlisted = None;
+        a.require = None;
+        a.tracker_refs = None;
+        apply(&mut doc, &a, false);
+        assert_eq!(doc.to_string(), edited, "the same answers change nothing");
+
+        a.trunk = "dev".into();
+        a.agents.insert(
+            "cursor".into(),
+            AgentEntry {
+                policy: Some(Policy::Keep),
+                patterns: vec![],
+            },
+        );
+        a.private_names = vec!["widget-internal".into()];
+        apply(&mut doc, &a, false);
+        let text = doc.to_string();
+        assert!(text.contains("trunk = \"dev\" # the only branch"), "{text}");
+        assert!(text.contains("future_key = 1 # unknown to this version"));
+        assert!(text.contains("[contributors.cursor]"));
+        assert!(text.contains("private_names = [\"widget-internal\"]"));
+        Config::parse(&text).unwrap();
+    }
+}
