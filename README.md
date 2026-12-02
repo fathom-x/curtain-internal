@@ -64,9 +64,16 @@ byte, what the public repository receives.
 | Here | Public repository | Moved by |
 |---|---|---|
 | `public/<topic>` | nothing | the author; may be rewritten until it lands |
-| staging trunk (`public/main`) | `main` | `Curtain land`, fast-forward only |
+| staging trunk (`public/dev`) | `dev` | `Curtain land`, fast-forward only |
+| nothing | `main` | a maintainer, at a release: a fast-forward to a commit on `dev` that `curtain verify` passes |
 | `public/N.N.x` | `N.N.x` | `Curtain land`, fast-forward only |
 | `main` (this repository) | nothing | ordinary pull requests, plus the sync's pointer commits |
+
+Changes reach the public `main` only through `dev`, as releases: `dev` is where staging
+happens, and `main` is the release branch (`release_pointer` in `curtain.toml`), which
+Curtain never pushes. Protect it on the public repository with a ruleset that blocks force
+pushes and deletions and lets only maintainers update it, and make `dev` its default branch,
+so outside pull requests target it.
 
 Mainline branches are never rewritten, on either side. A change to the internal files only
 (agent notes, workflows, `curtain.toml`) is an ordinary pull request into this repository's
@@ -138,7 +145,7 @@ than a convention. Curtain cannot create them; `curtain doctor` reads them and p
 fix for each gap.
 
 **Staging mainlines.** One ruleset, enforcement Active, targeting only the branches that
-publish: the staging trunk and the release lines (`public/main` and `public/[0-9]*.x` here).
+publish: the staging trunk and the release lines (`public/dev` and `public/[0-9]*.x` here).
 Topic branches stay outside it, so contributors can push and rewrite them.
 The targets come from `protected` under `[tree]` in `curtain.toml`, which `curtain init`
 asks for.
