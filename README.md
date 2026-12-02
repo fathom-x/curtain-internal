@@ -106,10 +106,9 @@ workflows:
 
 - **The merge button stays off.** Every way GitHub merges writes a commit nobody reviewed: a
   merge commit titled with an internal pull request number, or a squash or rebase that
-  changes hashes, committer and dates and drops signatures. The staging branches sit behind a
+  changes hashes, committer and dates and drops signatures. The staging mainlines sit behind a
   ruleset whose only bypass is deploy keys (repository admin is left off), which also keeps
-  the merge button disabled. To land by hand, add admin to the bypass, push, and remove it
-  again.
+  the merge button disabled. See "Branch rulesets" below.
 - **Deploy keys, not tokens, move branches.** `Curtain land` and `Curtain sync` push the
   staging branches and the pointer with `CURTAIN_STAGING_KEY`, a deploy key held in a
   `curtain-staging` environment that only the default branch can use. Publishing uses a
@@ -132,8 +131,43 @@ workflows:
   `curtain doctor` verifies. Staging branches and pull requests are visible before review
   here, but the rules still decide what the public history looks like.
 
-## Repository settings
+## Branch rulesets
 
-Curtain cannot write these, so `curtain doctor` checks them and prints the fix for each gap:
-the branch ruleset on `public/*`, the required `curtain-gate` status, the two deploy keys
-and their environments, and the `CURTAIN_PUBLISH` switch.
+GitHub branch rulesets (Settings, Rules, Rulesets) are what make the workflow binding rather
+than a convention. Curtain cannot create them; `curtain doctor` reads them and prints the
+fix for each gap.
+
+**Staging mainlines.** One ruleset, enforcement Active, targeting only the branches that
+publish: the staging trunk and the release lines (`public/main` and `public/[0-9]*.x` here).
+Topic branches stay outside it, so contributors can push and rewrite them.
+The targets come from `protected` under `[tree]` in `curtain.toml`, which `curtain init`
+asks for.
+
+| Setting | Value | Why |
+|---|---|---|
+| Restrict updates | on | Nobody pushes to a mainline directly, around review |
+| Block force pushes | on | Mainlines only fast-forward: published history is never rewritten |
+| Restrict deletions | on | A mainline cannot be removed and recreated |
+| Require status checks to pass | `curtain-gate` | A pull request shows the gate's verdict before anyone lands it |
+| Bypass list | Deploy keys only | The land and sync workflows push with `CURTAIN_STAGING_KEY` |
+
+Leave Repository admin off the bypass list. With updates restricted and no person able to
+bypass, GitHub also disables the merge button on these pull requests, which is the point:
+every way it merges writes a commit nobody reviewed. To land by hand in an emergency, add
+Repository admin to the bypass, push the fast-forward, and remove it again.
+
+**This repository's `main`.** It holds the internal files and the submodule pointer, and
+takes ordinary pull requests. A second ruleset on the default branch should block force
+pushes and deletions. If it also requires a pull request, add Deploy keys to its bypass list,
+because `Curtain sync` commits the pointer move to `main` with the staging key.
+
+**The deploy keys.** `CURTAIN_STAGING_KEY` is a deploy key of this repository with write
+access, stored as a secret of a `curtain-staging` environment. `CURTAIN_PUBLISH_KEY` is a
+deploy key of the public repository with write access, stored in a `curtain-publish`
+environment. Limit both environments to the default branch, so a workflow run from any other
+branch, or from a fork, can never read them. Publishing stays off until the repository
+variable `CURTAIN_PUBLISH` is `true`.
+
+`curtain doctor` checks each of these: the ruleset covering the staging trunk, its rules and
+bypass list, the required `curtain-gate` status, the two keys and their environments, and the
+publish switch.
