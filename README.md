@@ -33,6 +33,10 @@ acme-internal/                 private repository
   the private repository, outside the submodule.
 - **Public history is staged privately.** The submodule's `origin` is the private repository,
   restricted to the `public/*` branches; `upstream` is the public repository, fetch only.
+- **Changes reach `main` through `dev`.** By default the public trunk is `dev`: every
+  reviewed change is staged on `public/dev` and published to `dev`. The public `main` is the
+  release branch, fed from `dev` and moved only by a maintainer to a commit that
+  `curtain verify` passes. `init` starts `dev` from an existing `main`.
 - **A commit written in `public/` is the public commit.** It is reviewed on a pull request in
   the private repository, landed by a fast-forward, and published unchanged: hashes never
   change between review and publication.
@@ -88,7 +92,8 @@ Every question has a flag, so scripts and agents use the same options:
 curtain init --public https://github.com/acme/widget \
   --human "Ada Lovelace <ada@acme.example>" --alias ada=ada@home.example \
   --agent claude=drop --agent housebot=keep --agent-pattern 'housebot=housebot@acme\.example' \
-  --release-lines '[0-9]+\.[0-9]+\.x' --protected main --protected '[0-9]*.x' \
+  --trunk dev --release-pointer main \
+  --release-lines '[0-9]+\.[0-9]+\.x' --protected dev --protected '[0-9]*.x' \
   --signing-key ada=pgp:0123456789ABCDEF0123456789ABCDEF01234567 --sign-releases yes \
   --private-name skunkworks --yes
 ```
@@ -195,9 +200,9 @@ real control: Curtain's job is to make sure that review always happens first.
 | `[tree.<name>] path` | | Where the public tree is mounted (`public`) |
 | `staging_prefix` | `<path>/` | Prefix of the staging branches in the private repository |
 | `upstream`, `upstream_push` | | The public repository, to fetch and to publish |
-| `trunk` | `main` | The public trunk; `<prefix><trunk>` is the staging trunk |
+| `trunk` | `main` (the wizard proposes `dev`) | The public integration branch every change lands on; `<prefix><trunk>` is the staging trunk |
 | `release_lines` | | A regex for release branches, which fast-forward like the trunk |
-| `release_pointer` | | A public branch that points at releases |
+| `release_pointer` | | The public release branch (`main` beside a `dev` trunk): fed from the trunk, moved only by a maintainer to a signed release, never pushed by curtain |
 | `protected` | the trunk | Globs under the staging prefix that the branch ruleset protects; the rest are topic branches |
 | `[contributors.<name>]` | | `kind`, `public`, `aliases`, `patterns`, `attribution`, `signing_keys`, `public_committer` |
 | `[attribution] default` | `drop` | The policy for a listed agent that names none |
@@ -247,7 +252,7 @@ with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-ed
 
 `curtain doctor` reads these through the `gh` CLI and prints the fix for each gap:
 
-- a branch ruleset on the staging mainlines only (by default the trunk, `public/main`, plus
+- a branch ruleset on the staging mainlines only (by default the trunk, `public/dev`, plus
   the release lines; `protected` under `[tree]` lists them) that restricts updates, blocks
   force pushes and deletions, and requires the `curtain-gate` status, with **Deploy keys** as
   the only bypass and Repository admin left off. Nobody can update those branches directly,
