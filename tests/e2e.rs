@@ -49,7 +49,7 @@ impl World {
         w.sh(
             "priv",
             &format!(
-                r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --yes {extra} &&
+                r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --yes {extra} &&
                    git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
                    git -C public push -q origin public/main"#
             ),
@@ -144,7 +144,7 @@ fn init_links_a_private_repository_and_is_safe_to_rerun() {
     w.sh(
         "priv",
         &format!(
-            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --yes"#
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --yes"#
         ),
     )
     .assert_ok()
@@ -206,7 +206,7 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
     w.sh(
         "priv",
         &format!(
-            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --release-lines '[0-9]+\.[0-9]+\.x' --yes"#
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --release-lines '[0-9]+\.[0-9]+\.x' --yes"#
         ),
     )
     .assert_ok()
@@ -220,7 +220,7 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
     let w = World::new();
     w.sh(
         "priv",
-        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+        &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes"#),
     )
     .assert_ok()
     .has("targeting the staging mainlines (refs/heads/public/main)");
@@ -230,7 +230,7 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
     w.sh(
         "priv",
         &format!(
-            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --protected '*' --yes"#
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --protected '*' --yes"#
         ),
     )
     .assert_fails("covers topic branches");
@@ -255,15 +255,15 @@ fn init_without_a_terminal_names_the_missing_flag() {
     .assert_fails("--human");
     w.sh(
         "priv",
-        r#"curtain init --public "$ROOT/widget.git" --human "Ada" --yes"#,
+        r#"curtain init --public "$ROOT/widget.git" --trunk main --human "Ada" --yes"#,
     )
     .assert_fails("Name <email>");
     w.sh(
         "priv",
-        r#"curtain init --public "$ROOT/widget.git" --human "A <a@b.c>" --agent housebot --yes"#,
+        r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent housebot --yes"#,
     )
     .assert_fails("needs patterns");
-    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --human "A <a@b.c>" --agent claude=neutral --yes"#)
+    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent claude=neutral --yes"#)
         .assert_fails("--neutral-trailer");
     assert!(
         !w.path("priv/curtain.toml").exists(),
@@ -641,7 +641,7 @@ fn signed_world() -> Option<(World, String)> {
     w.sh(
         "priv",
         &format!(
-            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
                git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
                git -C public push -q origin public/main"#
         ),
@@ -774,7 +774,7 @@ fn ssh_keys_work_like_pgp_keys() {
         &format!(
             r#"ssh-keygen -q -t ed25519 -N '' -C ada -f "$ROOT/id_ada" && ssh-keygen -q -t ed25519 -N '' -C mallory -f "$ROOT/id_mallory"
                git config --global gpg.format ssh && git config --global user.signingkey "$ROOT/id_ada.pub"
-               curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes &&
+               curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes &&
                git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
                git -C public push -q origin public/main"#
         ),
@@ -865,13 +865,43 @@ fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     .has("starts with an empty first commit");
     w.sh(
         "priv",
-        r#"test "$(git -C public symbolic-ref --short HEAD)" = public/main
+        r#"test "$(git -C public symbolic-ref --short HEAD)" = public/dev
            test "$(git -C public log --format='%an <%ae> %s')" = "Ada Lovelace <ada@acme.example> Initial commit"
-           git add -A && git commit -qm Link && git push -q origin main && git -C public push -q origin public/main
+           git add -A && git commit -qm Link && git push -q origin main && git -C public push -q origin public/dev
            cd public && curtain start first && echo hi > README.md && git add . && git commit -qm "Add the README" &&
-           curtain check && git push -q origin public/first && git push -q --no-verify origin public/first:public/main
-           cd .. && curtain sync publish && test "$(git ls-remote "$ROOT/empty.git" refs/heads/main | cut -f1)" = "$(git -C public rev-parse HEAD)""#,
+           curtain check && git push -q origin public/first && git push -q --no-verify origin public/first:public/dev
+           cd .. && curtain sync publish && test "$(git ls-remote "$ROOT/empty.git" refs/heads/dev | cut -f1)" = "$(git -C public rev-parse HEAD)""#,
     )
     .assert_ok()
-    .has("published: main");
+    .has("published: dev");
+}
+
+#[test]
+fn init_stages_on_a_dev_trunk_that_feeds_the_release_branch() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok()
+    .has("the first sync creates dev there")
+    .has("protect main");
+    let toml = w.read("priv/curtain.toml");
+    assert!(toml.contains("trunk = \"dev\"") && toml.contains("release_pointer = \"main\""));
+    // The new trunk starts at the public release branch.
+    w.sh(
+        "priv/public",
+        r#"test "$(git symbolic-ref --short HEAD)" = public/dev
+           test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)""#,
+    )
+    .assert_ok();
+    // One branch cannot be both.
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --trunk main --release-pointer main --yes"#
+        ),
+    )
+    .assert_fails("must differ");
 }

@@ -371,11 +371,10 @@ fn gather(
     a.trunk = match (&args.trunk, current) {
         (Some(t), _) => t.clone(),
         (None, Some(t)) => t.trunk.clone(),
-        _ => {
-            let proposed =
-                remote_default_branch(root, &a.upstream).unwrap_or_else(|| "main".into());
-            ui.line("Public trunk branch", &proposed)?
-        }
+        _ => ui.line(
+            "Public trunk: the integration branch every reviewed change lands on",
+            "dev",
+        )?,
     };
     a.release_lines = match (&args.release_lines, current) {
         (Some(r), _) => Some(r.clone()),
@@ -388,7 +387,32 @@ fn gather(
             (!r.is_empty()).then_some(r)
         }
     };
-    a.release_pointer = args.release_pointer.clone();
+    a.release_pointer = match (&args.release_pointer, current) {
+        (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
+        (None, Some(_)) => None,
+        _ => {
+            // Changes reach the default branch through the trunk, as releases.
+            let default = remote_default_branch(root, &a.upstream).unwrap_or_else(|| "main".into());
+            let proposed = if default == a.trunk {
+                ""
+            } else {
+                default.as_str()
+            };
+            let r = ui.line(
+                "Release branch: fed from the trunk, moved by a maintainer to a signed \
+                 release, never by curtain (blank for none)",
+                proposed,
+            )?;
+            (!r.is_empty()).then_some(r)
+        }
+    };
+    if a.release_pointer.as_deref() == Some(a.trunk.as_str()) {
+        bail!(
+            "the release branch and the trunk are both {:?}: changes reach the release \
+             branch through the trunk, so they must differ",
+            a.trunk
+        );
+    }
     let prefix = current
         .and_then(|t| t.staging_prefix.clone())
         .unwrap_or_else(|| format!("{}/", a.path));
@@ -1139,7 +1163,13 @@ fn link_tree(repo: &Repo, name: &str, private_name: Option<String>) -> Result<bo
     setup::checkout(repo, tree)?;
     let prefix = tree.prefix();
     let unborn = git::rev(&dir, "HEAD").is_none();
-    let public_trunk = format!("upstream/{}", tree.trunk);
+    // A new trunk (a `dev` beside an existing `main`) starts at the release branch.
+    let public_trunk = [Some(&tree.trunk), tree.release_pointer.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|b| format!("upstream/{b}"))
+        .find(|r| git::rev(&dir, r).is_some())
+        .unwrap_or_else(|| format!("upstream/{}", tree.trunk));
     if unborn && git::rev(&dir, &public_trunk).is_some() {
         let staged = format!("origin/{prefix}{}", tree.trunk);
         let start = if git::rev(&dir, &staged).is_some() {
@@ -1470,6 +1500,14 @@ pub fn run(args: InitArgs) -> Result<()> {
          disabled. Leave the rest of {prefix}* out of it: those are topic branches.",
         tree.ruleset_targets().join(", ")
     ));
+    if let Some(release) = &tree.release_pointer {
+        step(format!(
+            "On the public repository: the first sync creates {trunk} there. Make {trunk} its \
+             default branch, so pull requests target it, and protect {release} with a ruleset \
+             that blocks force pushes and deletions and lets only maintainers update it. A \
+             release moves {release} to a commit on {trunk} that `curtain verify` passes."
+        ));
+    }
     step(
         "Add an SSH deploy key with write access to this private repository, and store its \
          private half as the secret CURTAIN_STAGING_KEY of an environment named \
