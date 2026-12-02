@@ -25,7 +25,7 @@ acme-internal/                 private repository
   curtain.toml                 the one source of settings
   AGENTS.md                    agent rules, with a Curtain-managed block
   .curtain/                    installer, public signing keys
-  .github/workflows/           curtain-gate, curtain-land, curtain-sync, curtain-pr-check
+  .github/workflows/           curtain-gate, -land, -sync, -release, -pr-check
   public/                      submodule: the public tree
 ```
 
@@ -101,9 +101,9 @@ curtain init --public https://github.com/acme/widget \
 Without a terminal, or with `--yes`, it takes the proposed answers and names the flag for any
 required answer it lacks. `--dry-run` shows the review and stops.
 
-`init` never commits and never pushes. It ends by printing what is left to do by hand: push
-the staging trunk, add the branch ruleset, add the two deploy keys, and turn publishing on.
-`curtain doctor` checks those settings afterwards.
+`init` never commits and never pushes. It ends by printing what is left: push the staging
+trunk, then run `curtain apply` to write the GitHub settings, and `curtain apply --publish`
+to turn publishing on. `curtain doctor` checks those settings afterwards.
 
 ## Commands
 
@@ -123,13 +123,18 @@ curtain check                        # what the gate will say
 | `curtain status` | Identity, hooks, and how staging and public compare |
 | `curtain agents` | Regenerate `AGENTS.md` and the other generated files |
 | `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
+| `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
+| `curtain release <ref>` | Move the public release branch to a signed, published commit of the trunk |
 | `curtain pin [VERSION]` | Pin the Curtain release, with its checksums |
 | `curtain hook ...`, `curtain ci ...`, `curtain sync ...` | Run by the hooks and the workflows |
 
 The generated `Curtain land` workflow lands a pull request into a staging branch as a
 fast-forward when a maintainer dispatches it; the merge button is never used, because every
 way it merges writes a commit nobody reviewed. `Curtain sync` then publishes the same
-commits and moves the submodule pointer.
+commits and moves the submodule pointer. A maintainer releases by dispatching `Curtain
+release` with a commit or tag of the public trunk: it runs `curtain verify`, checks that the
+commit is published and a fast-forward of the release branch, and moves the release branch
+(and pushes the tag) with the publish key.
 
 ## Contributors and AI attribution
 
@@ -248,9 +253,14 @@ Signing an existing commit with `git commit --amend -S` moves its committer date
 with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-edit -S`, or
 `git rebase --committer-date-is-author-date -S`.
 
-## Repository settings Curtain cannot write
+## Repository settings
 
-`curtain doctor` reads these through the `gh` CLI and prints the fix for each gap:
+`curtain apply` writes these through the `gh` CLI, with admin rights on both repositories.
+It reads what is there, shows a plan, asks once (`--yes` for scripts, `--dry-run` to stop
+after the plan), and changes only what differs, so it is safe to run again.
+`curtain doctor` checks the same settings read-only.
+
+In the private repository:
 
 - a branch ruleset on the staging mainlines only (by default the trunk, `public/dev`, plus
   the release lines; `protected` under `[tree]` lists them) that restricts updates, blocks
@@ -258,12 +268,37 @@ with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-ed
   the only bypass and Repository admin left off. Nobody can update those branches directly,
   which also keeps the merge button disabled. Every other staging branch is a topic branch
   and stays outside the ruleset, so contributors can push and rewrite it;
-- `CURTAIN_STAGING_KEY`: a deploy key with write access on the private repository, stored as
-  a secret of an environment named `curtain-staging` that only the default branch can use.
-  The land and sync workflows push the staging branches and the pointer with it;
+- a ruleset on the default branch that blocks force pushes and deletions;
+- the environments `curtain-staging` and `curtain-publish`, which only the default branch
+  can use;
+- `CURTAIN_STAGING_KEY`: a deploy key with write access on the private repository, stored in
+  `curtain-staging`. The land and sync workflows push the staging branches and the pointer
+  with it;
 - `CURTAIN_PUBLISH_KEY`: a separate deploy key with write access on the public repository,
-  stored in an environment named `curtain-publish`, used only for publishing;
-- the repository variable `CURTAIN_PUBLISH` set to `true`. Publishing stays off until then.
+  stored in `curtain-publish`, used only by sync and release;
+- the repository variable `CURTAIN_PUBLISH` set to `true` (only with `--publish`). Publishing
+  stays off until then.
+
+In the public repository:
+
+- a ruleset on the published branches (the trunk and the release lines) that blocks force
+  pushes and deletions and requires a reviewed pull request, which an outside contributor's
+  change goes through; the publish key bypasses it;
+- a ruleset on the release branch that also restricts updates, so only `Curtain release`
+  moves it;
+- the trunk as the default branch, once the first sync has created it, so pull requests
+  target it.
+
+A key pair is made only when its deploy key or its secret is missing; the private half goes
+to `gh secret set` on standard input and is never written outside a temporary directory.
+
+GitHub accepts a ruleset on a private repository on any plan, and shows it as active, but
+enforces it only on GitHub Pro, Team or Enterprise. `apply` reads back the rules GitHub
+actually applies to the staging trunk and warns when there are none: upgrade the plan, or
+make the repository behind the curtain public (see below).
+
+What stays by hand: admin rights on both repositories, an organization policy that forbids
+deploy keys or limits Actions, and each person's signing key.
 
 Sync runs after every land, when dispatched from Actions on the default branch, and on a
 schedule. It mirrors what the public trunk has that staging lacks, publishes staging to the

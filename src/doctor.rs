@@ -426,6 +426,7 @@ fn finish(f: Findings) -> Result<()> {
         config::FILE
     );
     if f.gaps > 0 {
+        println!("`curtain apply` writes the GitHub settings above (it shows its plan first)");
         anyhow::bail!("{} setting(s) need attention", f.gaps);
     }
     Ok(())

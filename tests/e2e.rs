@@ -223,7 +223,7 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
         &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes"#),
     )
     .assert_ok()
-    .has("targeting the staging mainlines (refs/heads/public/main)");
+    .has("targeting the staging mainlines (refs/heads/public/main) that");
     assert!(!w.read("priv/curtain.toml").contains("protected"));
     // A pattern that would lock topic branches is refused.
     let w = World::new();
@@ -619,6 +619,10 @@ fn gpg_available() -> bool {
 
 /// A world where Ada has a PGP key, listed in curtain.toml, and releases must be signed.
 fn signed_world() -> Option<(World, String)> {
+    signed_world_with("--trunk main", "main")
+}
+
+fn signed_world_with(branches: &str, trunk: &str) -> Option<(World, String)> {
     if !gpg_available() {
         eprintln!("skipping: gpg is not installed");
         return None;
@@ -641,9 +645,9 @@ fn signed_world() -> Option<(World, String)> {
     w.sh(
         "priv",
         &format!(
-            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
+            r#"curtain init --public "$ROOT/widget.git" {branches} --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
                git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
-               git -C public push -q origin public/main"#
+               git -C public push -q origin public/{trunk}"#
         ),
     )
     .assert_ok();
@@ -884,7 +888,7 @@ fn init_stages_on_a_dev_trunk_that_feeds_the_release_branch() {
         &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
     )
     .assert_ok()
-    .has("the first sync creates dev there")
+    .has("the first sync creates dev")
     .has("protect main");
     let toml = w.read("priv/curtain.toml");
     assert!(toml.contains("trunk = \"dev\"") && toml.contains("release_pointer = \"main\""));
@@ -904,4 +908,134 @@ fn init_stages_on_a_dev_trunk_that_feeds_the_release_branch() {
         ),
     )
     .assert_fails("must differ");
+}
+
+#[test]
+fn release_moves_main_to_a_signed_published_commit_of_dev() {
+    let Some((w, _)) = signed_world_with("--trunk dev --release-pointer main", "dev") else {
+        return;
+    };
+    // A signed change lands on public/dev and is published to dev.
+    w.topic("feature", "f.txt", "1", "Add a feature")
+        .assert_ok();
+    w.sh(
+        "priv/public",
+        r#"resign -S && git push -q --no-verify origin HEAD:public/dev && git tag -s -m v1.0 v1.0
+           cd .. && curtain sync publish"#,
+    )
+    .assert_ok()
+    .has("published: dev");
+    // Not yet published: refused. Unsigned: refused.
+    w.sh(
+        "priv/public",
+        r#"echo 2 > f.txt && git commit -qam "Unpublished" && ! curtain release HEAD > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
+    )
+    .assert_ok()
+    .has("is not signed");
+    w.sh(
+        "priv/public",
+        r#"resign -S && ! curtain release HEAD > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
+    )
+    .assert_ok()
+    .has("is not on the public dev");
+    // The published, signed tag: main and the tag move.
+    w.sh("priv", "curtain release v1.0 --dry-run")
+        .assert_ok()
+        .has("would move main");
+    w.sh("priv", "curtain release v1.0")
+        .assert_ok()
+        .has("released: main");
+    w.sh(
+        "priv/public",
+        r#"test "$(git ls-remote "$ROOT/widget.git" refs/heads/main | cut -f1)" = "$(git rev-parse v1.0^{commit})"
+           git ls-remote "$ROOT/widget.git" refs/tags/v1.0 | grep -q v1.0"#,
+    )
+    .assert_ok();
+    w.sh("priv", "curtain release v1.0")
+        .assert_ok()
+        .has("already");
+}
+
+/// A stand-in `gh` that answers as a fresh pair of repositories would and logs every call,
+/// and a stand-in `ssh-keygen`.
+const STUB_GH: &str = r#"#!/bin/sh
+printf 'gh %s\n' "$*" >> "$ROOT/gh.log"
+case "$*" in
+  "api -X DELETE"*) ;;
+  "api -X "*) cat >> "$ROOT/gh.log"; echo >> "$ROOT/gh.log"; echo '{}' ;;
+  "secret set"*) printf 'secret: %s\n' "$(head -1)" >> "$ROOT/gh.log" ;;
+  "variable set"*) ;;
+  "api repos/acme/widget-internal") echo '{"default_branch":"main","private":true,"permissions":{"admin":true}}' ;;
+  "api repos/acme/widget") echo '{"default_branch":"main","private":false}' ;;
+  "api repos/acme/widget/branches/dev") echo '{"name":"dev"}' ;;
+  *"/deployment-branch-policies") echo '{"branch_policies":[]}' ;;
+  *"/rulesets?per_page=100"|*"/keys?per_page=100"|*"/rules/branches/"*) echo '[]' ;;
+  *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+esac
+"#;
+
+const STUB_SSH_KEYGEN: &str = r#"#!/bin/sh
+for a; do f="$a"; done
+echo "-----BEGIN OPENSSH PRIVATE KEY----- stub" > "$f"
+echo "ssh-ed25519 AAAAstub curtain" > "$f.pub"
+"#;
+
+#[test]
+fn apply_writes_the_github_settings_after_showing_the_plan() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r##"curtain init --public "$ROOT/widget.git" --human "{ADA}" --release-lines '[0-9]+\.[0-9]+\.x' --yes >/dev/null &&
+               sed -i 's|^upstream = .*|upstream = "https://github.com/acme/widget"|' curtain.toml"##
+        ),
+    )
+    .assert_ok();
+    std::fs::create_dir_all(w.path("stub")).unwrap();
+    for (name, body) in [("gh", STUB_GH), ("ssh-keygen", STUB_SSH_KEYGEN)] {
+        std::fs::write(w.path("stub").join(name), body).unwrap();
+        w.sh(".", &format!("chmod +x stub/{name}")).assert_ok();
+    }
+    let env = r#"export PATH="$ROOT/stub:$PATH" GITHUB_REPOSITORY=acme/widget-internal"#;
+    // The plan, and nothing written.
+    w.sh("priv", &format!("{env}; curtain apply --dry-run"))
+        .assert_ok()
+        .has("create ruleset \"curtain staging (public)\" on [\"refs/heads/public/dev\",\"refs/heads/public/[0-9]*.x\"]")
+        .has("create ruleset \"curtain release (public)\" on [\"refs/heads/main\"]")
+        .has("default branch main -> dev")
+        .has("none made (--dry-run)");
+    assert!(!w.read("gh.log").contains("-X POST"));
+    // Without a terminal it wants --yes.
+    w.sh("priv", &format!("{env}; curtain apply </dev/null"))
+        .assert_fails("pass --yes");
+    w.sh("priv", &format!("{env}; curtain apply --yes --publish"))
+        .assert_ok()
+        .has("done     acme/widget: new deploy key \"curtain publish\"")
+        .has(
+            "rulesets on a private repository are enforced only on GitHub Pro, Team or Enterprise",
+        );
+    let log = w.read("gh.log");
+    for want in [
+        "gh api -X POST repos/acme/widget-internal/rulesets",
+        r#""bypass_actors":[{"actor_id":null,"actor_type":"DeployKey","bypass_mode":"always"}]"#,
+        r#""required_status_checks":[{"context":"curtain-gate"}]"#,
+        r#""include":["~DEFAULT_BRANCH"]"#,
+        r#""include":["refs/heads/dev","refs/heads/[0-9]*.x"]"#,
+        r#""type":"pull_request""#,
+        "gh api -X PUT repos/acme/widget-internal/environments/curtain-publish",
+        r#"{"name":"main","type":"branch"}"#,
+        "gh api -X PATCH repos/acme/widget",
+        r#"{"default_branch":"dev"}"#,
+        r#""key":"ssh-ed25519 AAAAstub curtain","read_only":false"#,
+        "gh secret set CURTAIN_PUBLISH_KEY --env curtain-publish --repo acme/widget-internal",
+        "secret: -----BEGIN OPENSSH PRIVATE KEY----- stub",
+        "gh variable set CURTAIN_PUBLISH --body true --repo acme/widget-internal",
+    ] {
+        assert!(log.contains(want), "{want} not in:\n{log}");
+    }
+    // The private half of a key never reaches a command line.
+    assert!(
+        !log.lines()
+            .any(|l| l.starts_with("gh ") && l.contains("PRIVATE KEY"))
+    );
 }
