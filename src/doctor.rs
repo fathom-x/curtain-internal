@@ -173,12 +173,77 @@ pub fn run(repo: &Repo) -> Result<()> {
             })
         });
         let settings = format!("https://github.com/{slug}/settings/rules");
+        let targets = tree.ruleset_targets();
         let fix = format!(
-            "{settings}: a branch ruleset on {}* with \"Restrict updates\" and \"Block force \
-             pushes\", whose only bypass is \"Deploy keys\" (the land and sync workflows push \
-             with one). It also keeps the merge button disabled",
-            tree.prefix()
+            "{settings}: a branch ruleset targeting {} with \"Restrict updates\", \"Block force \
+             pushes\" and \"Restrict deletions\", whose only bypass is \"Deploy keys\" (the land \
+             and sync workflows push with one). It also keeps the merge button disabled",
+            targets.join(", ")
         );
+        // Every protected pattern should be a target of some ruleset that restricts updates.
+        let restricting: Vec<String> = rulesets
+            .iter()
+            .filter(|r| {
+                r["rules"]
+                    .as_array()
+                    .is_some_and(|x| x.iter().any(|y| y["type"] == "update"))
+            })
+            .filter_map(|r| {
+                r.pointer("/conditions/ref_name/include")
+                    .and_then(Value::as_array)
+            })
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let missing: Vec<&String> = targets
+            .iter()
+            .filter(|t| !restricting.contains(t))
+            .collect();
+        if !missing.is_empty() && !restricting.is_empty() {
+            f.gap(
+                &format!(
+                    "no ruleset restricting updates targets {}",
+                    missing
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                &format!("{settings}: add them to the staging ruleset's targets"),
+            );
+        }
+        // A topic branch must stay pushable.
+        let topic = format!("{}{}", tree.prefix(), config::TOPIC_PROBE);
+        let locked: Vec<&String> = restricting
+            .iter()
+            .filter(|p| {
+                globset::Glob::new(p.trim_start_matches("refs/heads/"))
+                    .is_ok_and(|g| g.compile_matcher().is_match(&topic))
+            })
+            .collect();
+        if locked.is_empty() {
+            f.ok(&format!(
+                "topic branches under {} stay pushable",
+                tree.prefix()
+            ));
+        } else {
+            f.gap(
+                &format!(
+                    "the ruleset target {} also locks topic branches, so nobody can push work",
+                    locked
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                &format!(
+                    "{settings}: target the mainlines only ({}); `protected` under [tree] in \
+                     curtain.toml lists them",
+                    targets.join(", ")
+                ),
+            );
+        }
         if has_rule("update") && has_rule("non_fast_forward") {
             f.ok(&format!(
                 "{branch} is closed to direct updates and force pushes"

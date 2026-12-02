@@ -11,6 +11,8 @@ pub const KEYS_DIR: &str = ".curtain/keys";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SOURCE_REPO: &str = "https://github.com/fathom-x/curtain";
 pub const GITHUB_COMMITTER: &str = "GitHub <noreply@github.com>";
+/// A topic branch name no mainline pattern should match.
+pub const TOPIC_PROBE: &str = "fix-a-typo";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -57,6 +59,11 @@ pub struct Tree {
     pub trunk: String,
     pub release_lines: Option<String>,
     pub release_pointer: Option<String>,
+    /// The staging mainlines a branch ruleset protects, as globs under the staging prefix.
+    /// Every other branch under the prefix is a topic branch, which contributors push and
+    /// may rewrite. Empty means the trunk alone.
+    #[serde(default)]
+    pub protected: Vec<String>,
 }
 
 fn default_trunk() -> String {
@@ -88,6 +95,24 @@ impl Tree {
     /// A public branch whose commits are published already.
     pub fn is_published_branch(&self, branch: &str) -> bool {
         self.is_mainline(branch) || self.release_pointer.as_deref() == Some(branch)
+    }
+
+    /// The globs, under the staging prefix, that the branch ruleset should target.
+    pub fn protected_globs(&self) -> Vec<String> {
+        if self.protected.is_empty() {
+            vec![self.trunk.clone()]
+        } else {
+            self.protected.clone()
+        }
+    }
+
+    /// The ruleset's target patterns, as GitHub writes them (`refs/heads/...`).
+    pub fn ruleset_targets(&self) -> Vec<String> {
+        let prefix = self.prefix();
+        self.protected_globs()
+            .iter()
+            .map(|g| format!("refs/heads/{prefix}{g}"))
+            .collect()
     }
 
     pub fn push_url(&self) -> String {
@@ -317,6 +342,29 @@ impl Config {
             if let Some(r) = &tree.release_lines {
                 Regex::new(&format!("^(?:{r})$"))
                     .with_context(|| format!("{FILE}: [tree.{name}] release_lines"))?;
+            }
+            if !tree.protected.is_empty() {
+                let mut trunk_covered = false;
+                for g in &tree.protected {
+                    let m = globset::Glob::new(g)
+                        .with_context(|| format!("{FILE}: [tree.{name}] protected {g:?}"))?
+                        .compile_matcher();
+                    trunk_covered |= m.is_match(&tree.trunk);
+                    if m.is_match(TOPIC_PROBE) {
+                        bail!(
+                            "{FILE}: [tree.{name}] protected {g:?} covers topic branches too: \
+                             nobody could push a topic branch. Name the mainlines only, such as \
+                             \"{}\" and \"[0-9]*.x\"",
+                            tree.trunk
+                        );
+                    }
+                }
+                if !trunk_covered {
+                    bail!(
+                        "{FILE}: [tree.{name}] protected must cover the trunk, {:?}",
+                        tree.trunk
+                    );
+                }
             }
         }
         let known = crate::presets::names();
@@ -559,6 +607,32 @@ public = "Ada Lovelace <ada@acme.example>"
         assert!(t.is_mainline("main") && t.is_mainline("1.2.x") && !t.is_mainline("1.2.xy"));
         assert_eq!(c.signing.require, Require::None);
         assert!(c.rules.forbid_paths.contains(&"AGENTS.md".to_string()));
+    }
+
+    #[test]
+    fn the_ruleset_protects_the_mainlines_and_leaves_topic_branches_open() {
+        let c = Config::parse(BASE).unwrap();
+        assert_eq!(
+            c.tree["public"].ruleset_targets(),
+            ["refs/heads/public/main"]
+        );
+        let listed = BASE.replace(
+            "release_lines =",
+            "protected = [\"main\", \"[0-9]*.x\"]\nrelease_lines =",
+        );
+        assert_eq!(
+            Config::parse(&listed).unwrap().tree["public"].ruleset_targets(),
+            ["refs/heads/public/main", "refs/heads/public/[0-9]*.x"]
+        );
+        let everything = BASE.replace("release_lines =", "protected = [\"*\"]\nrelease_lines =");
+        let e = Config::parse(&everything).unwrap_err().to_string();
+        assert!(e.contains("covers topic branches"), "{e}");
+        let no_trunk = BASE.replace(
+            "release_lines =",
+            "protected = [\"[0-9]*.x\"]\nrelease_lines =",
+        );
+        let e = Config::parse(&no_trunk).unwrap_err().to_string();
+        assert!(e.contains("must cover the trunk"), "{e}");
     }
 
     #[test]

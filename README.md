@@ -88,6 +88,7 @@ Every question has a flag, so scripts and agents use the same options:
 curtain init --public https://github.com/acme/widget \
   --human "Ada Lovelace <ada@acme.example>" --alias ada=ada@home.example \
   --agent claude=drop --agent housebot=keep --agent-pattern 'housebot=housebot@acme\.example' \
+  --release-lines '[0-9]+\.[0-9]+\.x' --protected main --protected '[0-9]*.x' \
   --signing-key ada=pgp:0123456789ABCDEF0123456789ABCDEF01234567 --sign-releases yes \
   --private-name skunkworks --yes
 ```
@@ -197,6 +198,7 @@ real control: Curtain's job is to make sure that review always happens first.
 | `trunk` | `main` | The public trunk; `<prefix><trunk>` is the staging trunk |
 | `release_lines` | | A regex for release branches, which fast-forward like the trunk |
 | `release_pointer` | | A public branch that points at releases |
+| `protected` | the trunk | Globs under the staging prefix that the branch ruleset protects; the rest are topic branches |
 | `[contributors.<name>]` | | `kind`, `public`, `aliases`, `patterns`, `attribution`, `signing_keys`, `public_committer` |
 | `[attribution] default` | `drop` | The policy for a listed agent that names none |
 | `unlisted_agents` | `drop` | The policy for agents nobody listed (presets stay active) |
@@ -245,10 +247,12 @@ with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-ed
 
 `curtain doctor` reads these through the `gh` CLI and prints the fix for each gap:
 
-- a branch ruleset on the staging branches (`public/*`) that restricts updates and blocks
-  force pushes, with **Deploy keys** as the only bypass and Repository admin left off. Nobody
-  can update those branches directly, which also keeps the merge button disabled. The
-  `curtain-gate` status is required on the staging mainlines;
+- a branch ruleset on the staging mainlines only (by default the trunk, `public/main`, plus
+  the release lines; `protected` under `[tree]` lists them) that restricts updates, blocks
+  force pushes and deletions, and requires the `curtain-gate` status, with **Deploy keys** as
+  the only bypass and Repository admin left off. Nobody can update those branches directly,
+  which also keeps the merge button disabled. Every other staging branch is a topic branch
+  and stays outside the ruleset, so contributors can push and rewrite it;
 - `CURTAIN_STAGING_KEY`: a deploy key with write access on the private repository, stored as
   a secret of an environment named `curtain-staging` that only the default branch can use.
   The land and sync workflows push the staging branches and the pointer with it;

@@ -201,6 +201,42 @@ fn init_links_a_private_repository_and_is_safe_to_rerun() {
 }
 
 #[test]
+fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --release-lines '[0-9]+\.[0-9]+\.x' --yes"#
+        ),
+    )
+    .assert_ok()
+    .has("refs/heads/public/main, refs/heads/public/[0-9]*.x")
+    .has("Leave the rest of public/* out of it");
+    assert!(
+        w.read("priv/curtain.toml")
+            .contains(r#"protected = ["main", "[0-9]*.x"]"#)
+    );
+    // Without release lines the trunk alone is protected, and nothing extra is written.
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok()
+    .has("targeting the staging mainlines (refs/heads/public/main)");
+    assert!(!w.read("priv/curtain.toml").contains("protected"));
+    // A pattern that would lock topic branches is refused.
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --protected '*' --yes"#
+        ),
+    )
+    .assert_fails("covers topic branches");
+}
+
+#[test]
 fn init_without_a_terminal_names_the_missing_flag() {
     let w = World::new();
     w.sh("priv", "curtain init </dev/null")
