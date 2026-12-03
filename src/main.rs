@@ -4,6 +4,7 @@
 //! mounted as a submodule, whose history is staged in the private repository's own branches,
 //! reviewed there, and published unchanged.
 mod agents;
+mod apply;
 mod attribution;
 mod check;
 mod ci;
@@ -15,6 +16,7 @@ mod hooks;
 mod init;
 mod pin;
 mod presets;
+mod release;
 mod setup;
 mod signing;
 mod status;
@@ -69,6 +71,28 @@ enum Cmd {
     Agents,
     /// Verify the GitHub settings curtain cannot write as files, and print the fix for each gap
     Doctor,
+    /// Write those GitHub settings: rulesets, environments, deploy keys, the default branch
+    Apply {
+        /// Make the changes without asking
+        #[arg(long)]
+        yes: bool,
+        /// Show the plan and stop
+        #[arg(long)]
+        dry_run: bool,
+        /// Also turn publishing on (CURTAIN_PUBLISH)
+        #[arg(long)]
+        publish: bool,
+    },
+    /// Move the public release branch to a signed commit of the trunk (run by the release workflow)
+    Release {
+        /// A commit or tag of the public tree, already published on the trunk
+        reference: String,
+        #[arg(long, value_name = "NAME")]
+        tree: Option<String>,
+        /// Check everything and stop before the push
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Pin the curtain release this project runs, with its checksums
     Pin {
         /// The release to pin (default: this curtain's own version)
@@ -279,6 +303,23 @@ fn run() -> Result<()> {
         Cmd::Status { offline } => status::run(&Repo::open()?, offline),
         Cmd::Agents => init::regenerate(&Repo::open()?),
         Cmd::Doctor => doctor::run(&Repo::open()?),
+        Cmd::Apply {
+            yes,
+            dry_run,
+            publish,
+        } => apply::run(
+            &Repo::open()?,
+            apply::Options {
+                yes,
+                dry_run,
+                publish,
+            },
+        ),
+        Cmd::Release {
+            reference,
+            tree,
+            dry_run,
+        } => release::run(&Repo::open()?, tree.as_deref(), &reference, dry_run),
         Cmd::Hook(HookCmd::CommitMsg { file }) => hooks::commit_msg(&Repo::open()?, &file),
         Cmd::Hook(HookCmd::PrePush { remote, .. }) => hooks::pre_push(&Repo::open()?, &remote),
         Cmd::Ci(CiCmd::Gate { pr }) => ci::gate(&Repo::open()?, pr),

@@ -1493,33 +1493,28 @@ pub fn run(args: InitArgs) -> Result<()> {
              commit on {prefix}{trunk} in {p}/, push it, and `git add {p}` here."
         ));
     }
+    let release = tree
+        .release_pointer
+        .as_ref()
+        .map(|r| {
+            format!(
+                " On {}: the first sync creates {trunk}; protect {r} so only a release moves \
+                 it, and make {trunk} the default branch, so pull requests target it.",
+                tree.upstream
+            )
+        })
+        .unwrap_or_default();
     step(format!(
-        "Add a branch ruleset targeting the staging mainlines ({}): restrict updates, block \
-         force pushes and deletions, require the `curtain-gate` status, and make \"Deploy \
-         keys\" the only bypass (leave Repository admin off). It also keeps the merge button \
-         disabled. Leave the rest of {prefix}* out of it: those are topic branches.",
+        "With admin rights on both repositories, run `curtain apply`: it shows its plan, then \
+         adds a branch ruleset targeting the staging mainlines ({}) that restricts updates, \
+         blocks force pushes and deletions, requires the `curtain-gate` status and lets only \
+         deploy keys bypass it (which also keeps the merge button disabled). Leave the rest of \
+         {prefix}* out of it: those are topic branches.{release} It also creates the \
+         `curtain-staging` and `curtain-publish` environments, limited to the default branch, \
+         and the two deploy keys stored in them. Run it again after the first sync.",
         tree.ruleset_targets().join(", ")
     ));
-    if let Some(release) = &tree.release_pointer {
-        step(format!(
-            "On the public repository: the first sync creates {trunk} there. Make {trunk} its \
-             default branch, so pull requests target it, and protect {release} with a ruleset \
-             that blocks force pushes and deletions and lets only maintainers update it. A \
-             release moves {release} to a commit on {trunk} that `curtain verify` passes."
-        ));
-    }
-    step(
-        "Add an SSH deploy key with write access to this private repository, and store its \
-         private half as the secret CURTAIN_STAGING_KEY of an environment named \
-         `curtain-staging` that only the default branch can use. Land and sync push with it."
-            .into(),
-    );
-    step(format!(
-        "Add a second, separate deploy key with write access to {}, and store its private \
-         half as the secret CURTAIN_PUBLISH_KEY of an environment named `curtain-publish`.",
-        tree.upstream
-    ));
-    step("Turn publishing on: set the repository variable CURTAIN_PUBLISH to \"true\".".into());
+    step("Turn publishing on: curtain apply --publish".into());
     if repo.config.curtain.sha256.is_empty() {
         step("Record the release checksums CI installs from: curtain pin".into());
     }
