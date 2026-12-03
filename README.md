@@ -65,15 +65,15 @@ byte, what the public repository receives.
 |---|---|---|
 | `public/<topic>` | nothing | the author; may be rewritten until it lands |
 | staging trunk (`public/dev`) | `dev` | `Curtain land`, fast-forward only |
-| nothing | `main` | a maintainer, at a release: a fast-forward to a commit on `dev` that `curtain verify` passes |
+| nothing | `main` | `Curtain release`, dispatched by a maintainer: a fast-forward to a commit on `dev` that `curtain verify` passes |
 | `public/N.N.x` | `N.N.x` | `Curtain land`, fast-forward only |
 | `main` (this repository) | nothing | ordinary pull requests, plus the sync's pointer commits |
 
 Changes reach the public `main` only through `dev`, as releases: `dev` is where staging
-happens, and `main` is the release branch (`release_pointer` in `curtain.toml`), which
-Curtain never pushes. Protect it on the public repository with a ruleset that blocks force
-pushes and deletions and lets only maintainers update it, and make `dev` its default branch,
-so outside pull requests target it.
+happens, and `main` is the release branch (`release_pointer` in `curtain.toml`). Only the
+`Curtain release` workflow moves it: it checks that the commit is signed by a listed person,
+already published on `dev`, and a fast-forward of `main`, then pushes it and its tag with the
+publish key. `dev` is the public default branch, so outside pull requests target it.
 
 Mainline branches are never rewritten, on either side. A change to the internal files only
 (agent notes, workflows, `curtain.toml`) is an ordinary pull request into this repository's
@@ -141,8 +141,9 @@ workflows:
 ## Branch rulesets
 
 GitHub branch rulesets (Settings, Rules, Rulesets) are what make the workflow binding rather
-than a convention. Curtain cannot create them; `curtain doctor` reads them and prints the
-fix for each gap.
+than a convention. `curtain apply` writes them, together with the environments and deploy keys
+below: it shows a plan, asks once, and changes only what differs. `curtain doctor` checks them
+read-only. Both need admin rights on the repositories.
 
 **Staging mainlines.** One ruleset, enforcement Active, targeting only the branches that
 publish: the staging trunk and the release lines (`public/dev` and `public/[0-9]*.x` here).
@@ -164,9 +165,19 @@ every way it merges writes a commit nobody reviewed. To land by hand in an emerg
 Repository admin to the bypass, push the fast-forward, and remove it again.
 
 **This repository's `main`.** It holds the internal files and the submodule pointer, and
-takes ordinary pull requests. A second ruleset on the default branch should block force
-pushes and deletions. If it also requires a pull request, add Deploy keys to its bypass list,
+takes ordinary pull requests. A second ruleset on the default branch blocks force pushes and
+deletions. If you also require a pull request there, add Deploy keys to its bypass list,
 because `Curtain sync` commits the pointer move to `main` with the staging key.
+
+**The public repository.** One ruleset on the published branches (`dev` and the release
+lines) blocks force pushes and deletions and requires a reviewed pull request, which an
+outside contributor's change goes through; the publish key bypasses it. A second ruleset on
+`main` also restricts updates, so only a release moves it.
+
+**Which plans enforce them.** GitHub accepts a ruleset on a private repository on any plan and
+shows it as active, but enforces it only on GitHub Pro, Team or Enterprise. `curtain apply`
+reads back the rules GitHub applies and warns when there are none. This repository is
+public, so its rulesets are enforced on any plan.
 
 **The deploy keys.** `CURTAIN_STAGING_KEY` is a deploy key of this repository with write
 access, stored as a secret of a `curtain-staging` environment. `CURTAIN_PUBLISH_KEY` is a
