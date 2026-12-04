@@ -35,7 +35,8 @@ pub struct InitArgs {
     /// The public integration branch
     #[arg(long, value_name = "BRANCH")]
     pub trunk: Option<String>,
-    /// Regular expression for release-line branches, such as '[0-9]+\.[0-9]+\.x'
+    /// Regular expression for release-line branches (default '[0-9]+\.[0-9]+\.x', as in
+    /// 1.4.x; '' for none)
     #[arg(long, value_name = "REGEX")]
     pub release_lines: Option<String>,
     /// A public branch that carries releases only; curtain never pushes it
@@ -248,6 +249,84 @@ fn parse_identity(s: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("write an identity as \"Name <email>\", not {s:?}"))
 }
 
+/// Release lines named after a semantic version's major and minor parts: `1.4.x`.
+const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
+
+/// The HTTPS and SSH forms of a GitHub repository URL.
+fn github_forms(url: &str) -> Option<(String, String)> {
+    let slug = crate::ci::slug_of(url)?;
+    Some((
+        format!("https://github.com/{slug}"),
+        format!("git@github.com:{slug}.git"),
+    ))
+}
+
+/// Whether git can read a remote repository with the credentials at hand, without a prompt.
+fn reachable(dir: &Path, url: &str) -> bool {
+    let mut c = git::command(dir);
+    // A probe must not stop at ssh's own questions (an unknown host key, a passphrase).
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && git::try_git(dir, ["config", "core.sshCommand"]).is_none()
+    {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    c.args(["ls-remote", "--quiet", "--heads", url])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// How to reach a GitHub repository: SSH or HTTPS, whichever works with this machine's keys
+/// and credentials (git never asks for a password here).
+fn choose_transport(ui: &Ui, root: &Path, url: String) -> Result<String> {
+    let Some((https, ssh)) = github_forms(&url) else {
+        return Ok(url);
+    };
+    let ssh_ok = reachable(root, &ssh);
+    let https_ok = reachable(root, &https);
+    let given_is_ssh = url == ssh || url.starts_with("ssh://") || url.starts_with("git@");
+    let proposed = match (ssh_ok, https_ok) {
+        (true, _) if given_is_ssh => "ssh",
+        (_, true) if !given_is_ssh => "https",
+        (true, false) => "ssh",
+        (false, true) => "https",
+        _ if given_is_ssh => "ssh",
+        _ => "https",
+    };
+    if ui.interactive {
+        eprintln!(
+            "  git can read {slug} over: SSH {}, HTTPS {}",
+            if ssh_ok { "yes" } else { "no" },
+            if https_ok { "yes" } else { "no" },
+            slug = crate::ci::slug_of(&url).unwrap_or_default()
+        );
+    }
+    let answer = ui.parsed("Reach GitHub over ssh or https?", proposed, |s| match s {
+        "ssh" | "https" => Ok(s.to_string()),
+        _ => bail!("answer ssh or https"),
+    })?;
+    let chosen = if answer == "ssh" { ssh } else { https };
+    if !ui.interactive && chosen != url && !given_is_ssh {
+        eprintln!(
+            "curtain init: {url} needs a password here; using {chosen}, which your SSH key reads"
+        );
+    }
+    if !reachable(root, &chosen) {
+        eprintln!(
+            "curtain init: git cannot read {chosen} with this machine's credentials yet. For \
+             SSH, add a key to your GitHub account (ssh -T git@github.com tests it); for HTTPS, \
+             sign in with `gh auth login` and run `gh auth setup-git`."
+        );
+    }
+    Ok(if given_is_ssh && answer == "ssh" {
+        url
+    } else {
+        chosen
+    })
+}
+
 /// The default branch of a remote repository, if it has one.
 fn remote_default_branch(dir: &Path, url: &str) -> Option<String> {
     let out = git::try_git(dir, ["ls-remote", "--symref", url, "HEAD"])?;
@@ -366,7 +445,11 @@ fn gather(
     a.path = match (&args.path, current) {
         (Some(p), _) => p.clone(),
         (None, Some(t)) => t.path.clone(),
-        _ => ui.line("Where is the public tree mounted?", "public")?,
+        _ => ui.line(
+            "Where in this internal repository is the public tree mounted (a submodule \
+             directory)?",
+            "public",
+        )?,
     };
     a.trunk = match (&args.trunk, current) {
         (Some(t), _) => t.clone(),
@@ -377,14 +460,14 @@ fn gather(
         )?,
     };
     a.release_lines = match (&args.release_lines, current) {
-        (Some(r), _) => Some(r.clone()),
+        (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
         (None, Some(_)) => None,
         _ => {
             let r = ui.line(
-                "Release-line branches, as a regular expression (blank for none)",
-                "",
+                "Release-line branches, such as 1.4.x, as a regular expression (- for none)",
+                SEMVER_RELEASE_LINES,
             )?;
-            (!r.is_empty()).then_some(r)
+            (!r.is_empty() && r != "-").then_some(r)
         }
     };
     a.release_pointer = match (&args.release_pointer, current) {
@@ -399,11 +482,14 @@ fn gather(
                 default.as_str()
             };
             let r = ui.line(
-                "Release branch: fed from the trunk, moved by a maintainer to a signed \
-                 release, never by curtain (blank for none)",
-                proposed,
+                &format!(
+                    "Release branch, fed by {trunk}: it moves only when you release, to a \
+                     signed commit already on {trunk} (- for none)",
+                    trunk = a.trunk
+                ),
+                if proposed.is_empty() { "-" } else { proposed },
             )?;
-            (!r.is_empty()).then_some(r)
+            (!r.is_empty() && r != "-").then_some(r)
         }
     };
     if a.release_pointer.as_deref() == Some(a.trunk.as_str()) {
@@ -427,7 +513,7 @@ fn gather(
             .clone()
             .or_else(|| current.and_then(|t| t.release_lines.clone()));
         match release.as_deref() {
-            Some(r"[0-9]+\.[0-9]+\.x") => proposed.push("[0-9]*.x".into()),
+            Some(SEMVER_RELEASE_LINES) => proposed.push("[0-9]*.x".into()),
             Some(r) if ui.interactive => eprintln!(
                 "  The release lines ({r}) need a glob below too, so the ruleset protects them"
             ),
@@ -1206,6 +1292,20 @@ pub fn run(args: InitArgs) -> Result<()> {
         bail!("a directory argument goes with --from-public");
     }
 
+    if ui.interactive {
+        eprintln!(
+            "curtain init links this internal repository to a public one.\n\n\
+             The public repository is mounted here as a submodule (the public tree). Its history\n\
+             is staged on branches of this repository, checked, reviewed in pull requests here,\n\
+             and published unchanged. Your agents, their notes and their attribution stay here.\n\n\
+             The wizard asks about the public tree, the people who may appear in its history,\n\
+             the agents and what happens to their attribution, and the rules. It then shows\n\
+             curtain.toml as a diff and the files it will write. Nothing is written before you\n\
+             agree, and nothing is ever committed or pushed. Press Enter to take a proposed\n\
+             answer in [brackets]."
+        );
+    }
+
     // 1. Direction.
     ui.step(1, "Direction");
     let here = git::try_git(&cwd, ["rev-parse", "--show-toplevel"]).map(PathBuf::from);
@@ -1324,6 +1424,11 @@ pub fn run(args: InitArgs) -> Result<()> {
         },
     };
 
+    let url = if existing.is_none() {
+        choose_transport(&ui, &root, url)?
+    } else {
+        url
+    };
     let answers = gather(&args, &ui, &root, existing.as_ref(), url)?;
     let fresh = existing.is_none();
     let mut doc: DocumentMut = old_text
@@ -1543,6 +1648,24 @@ pub fn regenerate(repo: &Repo) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_urls_have_an_https_and_an_ssh_form() {
+        for url in [
+            "https://github.com/acme/widget",
+            "https://github.com/acme/widget.git",
+            "git@github.com:acme/widget.git",
+        ] {
+            assert_eq!(
+                super::github_forms(url),
+                Some((
+                    "https://github.com/acme/widget".to_string(),
+                    "git@github.com:acme/widget.git".to_string()
+                ))
+            );
+        }
+        assert_eq!(super::github_forms("/srv/git/widget.git"), None);
+    }
+
     use super::*;
 
     fn answers() -> Answers {

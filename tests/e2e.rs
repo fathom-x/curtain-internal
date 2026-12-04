@@ -216,11 +216,24 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
         w.read("priv/curtain.toml")
             .contains(r#"protected = ["main", "[0-9]*.x"]"#)
     );
+    // Release lines default to semantic versions.
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    assert!(
+        toml.contains(r"release_lines = '[0-9]+\.[0-9]+\.x'")
+            && toml.contains(r#"protected = ["dev", "[0-9]*.x"]"#),
+        "{toml}"
+    );
     // Without release lines the trunk alone is protected, and nothing extra is written.
     let w = World::new();
     w.sh(
         "priv",
-        &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes"#),
+        &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --release-lines '' --human "{ADA}" --yes"#),
     )
     .assert_ok()
     .has("targeting the staging mainlines (refs/heads/public/main) that");
