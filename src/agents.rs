@@ -13,14 +13,14 @@ pub const BEGIN: &str = "<!-- curtain:begin -->";
 pub const END: &str = "<!-- curtain:end -->";
 const SESSION_COMMAND: &str = "cd \"$CLAUDE_PROJECT_DIR\" && sh .curtain/install.sh setup";
 
-fn policy_line(name: &str, policy: Policy, neutral: Option<&str>) -> String {
+fn policy_line(name: &str, policy: Policy, replacement: Option<&str>) -> String {
     match policy {
         Policy::Drop => format!(
             "{name}: removed. No co-author trailer, no session link, no \"Generated with\" footer."
         ),
-        Policy::Neutral => format!(
-            "{name}: replaced by the one neutral line `{}`.",
-            neutral.unwrap_or("Co-authored-by: ...")
+        Policy::Replace => format!(
+            "{name}: replaced by the one line `{}`.",
+            replacement.unwrap_or("Co-authored-by: ...")
         ),
         Policy::Keep => format!("{name}: kept as written, in a trailer under a human author."),
     }
@@ -66,11 +66,11 @@ pub fn block(config: &Config) -> String {
          it is not set, stop and ask whose session this is.\n",
     );
     s.push_str("- AI attribution in its message follows the project's policy for each agent:\n");
-    let neutral = config.attribution.neutral_trailer.as_deref();
+    let replacement = config.attribution.replacement_trailer.as_deref();
     for (name, c) in config.agents() {
         s.push_str(&format!(
             "  - {}\n",
-            policy_line(name, config.policy_of(c), neutral)
+            policy_line(name, config.policy_of(c), replacement)
         ));
     }
     s.push_str(&format!(
@@ -78,7 +78,7 @@ pub fn block(config: &Config) -> String {
         policy_line(
             "Any other agent",
             config.attribution.unlisted_agents,
-            neutral
+            replacement
         )
     ));
     let mut names: Vec<String> = config

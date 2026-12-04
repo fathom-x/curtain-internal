@@ -136,7 +136,9 @@ pub enum Kind {
 pub enum Policy {
     #[default]
     Drop,
-    Neutral,
+    /// Also read as "neutral", its earlier name.
+    #[serde(alias = "neutral")]
+    Replace,
     Keep,
 }
 
@@ -144,7 +146,7 @@ impl Policy {
     pub fn as_str(self) -> &'static str {
         match self {
             Policy::Drop => "drop",
-            Policy::Neutral => "neutral",
+            Policy::Replace => "replace",
             Policy::Keep => "keep",
         }
     }
@@ -155,9 +157,9 @@ impl std::str::FromStr for Policy {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "drop" => Ok(Policy::Drop),
-            "neutral" => Ok(Policy::Neutral),
+            "replace" | "neutral" => Ok(Policy::Replace),
             "keep" => Ok(Policy::Keep),
-            _ => bail!("attribution policy must be drop, neutral or keep, not {s:?}"),
+            _ => bail!("attribution policy must be drop, replace or keep, not {s:?}"),
         }
     }
 }
@@ -184,7 +186,8 @@ pub struct Attribution {
     pub default: Policy,
     #[serde(default)]
     pub unlisted_agents: Policy,
-    pub neutral_trailer: Option<String>,
+    #[serde(alias = "neutral_trailer")]
+    pub replacement_trailer: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
@@ -368,7 +371,7 @@ impl Config {
             }
         }
         let known = crate::presets::names();
-        let mut any_neutral = self.attribution.unlisted_agents == Policy::Neutral;
+        let mut any_replace = self.attribution.unlisted_agents == Policy::Replace;
         for (name, c) in &self.contributors {
             let at = format!("{FILE}: [contributors.{name}]");
             if !valid_name(name) {
@@ -401,7 +404,7 @@ impl Config {
                         Regex::new(p).with_context(|| format!("{at} pattern {p:?}"))?;
                     }
                     let policy = c.attribution.unwrap_or(self.attribution.default);
-                    any_neutral |= policy == Policy::Neutral;
+                    any_replace |= policy == Policy::Replace;
                     if c.public_committer {
                         if policy != Policy::Keep {
                             bail!("{at} public_committer needs attribution = \"keep\"");
@@ -416,13 +419,17 @@ impl Config {
                 }
             }
         }
-        if any_neutral {
-            let t = self.attribution.neutral_trailer.as_deref().unwrap_or("");
+        if any_replace {
+            let t = self
+                .attribution
+                .replacement_trailer
+                .as_deref()
+                .unwrap_or("");
             if !t.to_ascii_lowercase().starts_with("co-authored-by: ")
                 || split_identity(&t["co-authored-by: ".len().min(t.len())..]).is_none()
             {
                 bail!(
-                    "{FILE}: the neutral policy needs [attribution] neutral_trailer = \
+                    "{FILE}: the replace policy needs [attribution] replacement_trailer = \
                      \"Co-authored-by: Name <address the project owns>\""
                 );
             }
@@ -649,14 +656,21 @@ public = "Ada Lovelace <ada@acme.example>"
     }
 
     #[test]
-    fn neutral_needs_a_trailer() {
+    fn replace_needs_a_trailer() {
         let bad =
-            format!("{BASE}[contributors.claude]\nkind = \"agent\"\nattribution = \"neutral\"\n");
+            format!("{BASE}[contributors.claude]\nkind = \"agent\"\nattribution = \"replace\"\n");
         assert!(Config::parse(&bad).is_err());
         let good = format!(
-            "{bad}[attribution]\nneutral_trailer = \"Co-authored-by: AI <ai@acme.example>\"\n"
+            "{bad}[attribution]\nreplacement_trailer = \"Co-authored-by: AI <ai@acme.example>\"\n"
         );
         Config::parse(&good).unwrap();
+        // The earlier names still read.
+        let old = format!(
+            "{BASE}[contributors.claude]\nkind = \"agent\"\nattribution = \"neutral\"\n\
+             [attribution]\nneutral_trailer = \"Co-authored-by: AI <ai@acme.example>\"\n"
+        );
+        let c = Config::parse(&old).unwrap();
+        assert!(c.attribution.replacement_trailer.is_some());
     }
 
     #[test]

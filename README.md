@@ -148,12 +148,12 @@ commit is published and a fast-forward of the release branch, and moves the rele
 [contributors.ada]
 kind = "human"
 public = "Ada Lovelace <ada@acme.example>"
-aliases = ["ada@home.example"]        # addresses that must never go public
+aliases = ["ada@home.example"]        # other addresses of theirs, kept out of public commits and files
 signing_keys = ["pgp:0123...4567", "ssh-ed25519 AAAA..."]
 
 [contributors.claude]
 kind = "agent"                        # a known name: patterns come from a built-in preset
-attribution = "drop"                  # drop | neutral | keep
+attribution = "drop"                  # drop | replace | keep
 
 [contributors.housebot]
 kind = "agent"                        # an unknown name: patterns are required
@@ -164,7 +164,7 @@ attribution = "keep"
 | Policy | Trailers, session links and footers in a public commit message |
 |---|---|
 | `drop` | Removed by the hook; an error in `check` if one survives |
-| `neutral` | Replaced by the one line in `[attribution] neutral_trailer` |
+| `replace` | Replaced by the one line in `[attribution] replacement_trailer` |
 | `keep` | Left as written |
 
 An agent is never the author of a public commit, and not its committer unless an agent under
@@ -216,7 +216,7 @@ real control: Curtain's job is to make sure that review always happens first.
 | `[contributors.<name>]` | | `kind`, `public`, `aliases`, `patterns`, `attribution`, `signing_keys`, `public_committer` |
 | `[attribution] default` | `drop` | The policy for a listed agent that names none |
 | `unlisted_agents` | `drop` | The policy for agents nobody listed (presets stay active) |
-| `neutral_trailer` | | The one line a `neutral` agent's credit becomes |
+| `replacement_trailer` | | The one line a `replace` agent's credit becomes |
 | `[rules] committer_matches_author`, `dates_match` | `true` | Rules 2 and 3 |
 | `tracker_refs` | `forbid` | `#12` in a message or added line; `allow` turns it off |
 | `private_names` | | Names that never appear in the public tree |
@@ -250,7 +250,7 @@ commit, so a signed tag on an unsigned commit fails. One signature vouches for e
 beneath it.
 
 An agent may have a key, as provenance. Its signature never satisfies `require`, and under
-`drop` or `neutral` it is an error in the public tree, because a signature publishes the
+`drop` or `replace` it is an error in the public tree, because a signature publishes the
 attribution the policy removes.
 
 Signing an existing commit with `git commit --amend -S` moves its committer date. Keep rule 3

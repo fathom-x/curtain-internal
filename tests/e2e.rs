@@ -250,6 +250,26 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
 }
 
 #[test]
+fn init_lists_every_known_agent_with_all() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent all=drop --yes"#
+        ),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    for agent in ["claude", "copilot", "codex", "cursor", "gemini", "devin"] {
+        assert!(
+            toml.contains(&format!("[contributors.{agent}]")),
+            "{agent}: {toml}"
+        );
+    }
+    assert!(!toml.contains("[contributors.all]"), "{toml}");
+}
+
+#[test]
 fn init_without_a_terminal_names_the_missing_flag() {
     let w = World::new();
     w.sh("priv", "curtain init </dev/null")
@@ -276,8 +296,8 @@ fn init_without_a_terminal_names_the_missing_flag() {
         r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent housebot --yes"#,
     )
     .assert_fails("needs patterns");
-    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent claude=neutral --yes"#)
-        .assert_fails("--neutral-trailer");
+    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent claude=replace --yes"#)
+        .assert_fails("--replacement-trailer");
     assert!(
         !w.path("priv/curtain.toml").exists(),
         "a refused init writes nothing"
@@ -363,11 +383,11 @@ Body.""#,
 }
 
 #[test]
-fn neutral_and_keep_policies() {
+fn replace_and_keep_policies() {
     let w = World::linked("");
     w.sh(
         "priv",
-        r#"curtain init --yes --agent claude=neutral --agent codex=keep --neutral-trailer "Co-authored-by: AI <ai@acme.example>""#,
+        r#"curtain init --yes --agent claude=replace --agent codex=keep --replacement-trailer "Co-authored-by: AI <ai@acme.example>""#,
     )
     .assert_ok();
     let msg = "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Codex <codex@openai.com>\nCo-authored-by: Copilot <c@github.com>\n";
@@ -1013,17 +1033,17 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
     // The plan, and nothing written.
     w.sh("priv", &format!("{env}; curtain apply --dry-run"))
         .assert_ok()
-        .has("create ruleset \"curtain staging (public)\" on [\"refs/heads/public/dev\",\"refs/heads/public/[0-9]*.x\"]")
-        .has("create ruleset \"curtain release (public)\" on [\"refs/heads/main\"]")
-        .has("default branch main -> dev")
-        .has("none made (--dry-run)");
+        .has("## Will change\n\n### acme/widget-internal\n- protect public/dev and public/[0-9]*.x: no direct pushes, no force pushes, no deletion, the curtain-gate check must pass, only the deploy keys can bypass it (a new ruleset \"curtain staging (public)\")")
+        .has("- protect main: no direct pushes, no force pushes, no deletion, only the deploy keys can bypass it (a new ruleset \"curtain release (public)\")")
+        .has("make dev the default branch instead of main")
+        .has("Nothing was changed: this is only the plan.");
     assert!(!w.read("gh.log").contains("-X POST"));
     // Without a terminal it wants --yes.
     w.sh("priv", &format!("{env}; curtain apply </dev/null"))
         .assert_fails("pass --yes");
     w.sh("priv", &format!("{env}; curtain apply --yes --publish"))
         .assert_ok()
-        .has("done     acme/widget: new deploy key \"curtain publish\"")
+        .has("done: acme/widget: make a deploy key that can push (\"curtain publish\")")
         .has(
             "rulesets on a private repository are enforced only on GitHub Pro, Team or Enterprise",
         );
@@ -1050,5 +1070,25 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
     assert!(
         !log.lines()
             .any(|l| l.starts_with("gh ") && l.contains("PRIVATE KEY"))
+    );
+}
+
+#[test]
+fn the_release_branch_is_main_when_the_public_repository_defaults_to_dev() {
+    let w = World::new();
+    w.sh(
+        ".",
+        "git -C seed push -q origin main:dev && git -C widget.git symbolic-ref HEAD refs/heads/dev",
+    )
+    .assert_ok();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    assert!(
+        toml.contains("trunk = \"dev\"") && toml.contains("release_pointer = \"main\""),
+        "{toml}"
     );
 }
