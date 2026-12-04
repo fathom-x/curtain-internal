@@ -86,6 +86,10 @@ their attribution policies, the rules, the agent files, then a review that shows
 linked repository, it offers the current values and changes only what you answer
 differently; comments, key order and unknown keys are kept.
 
+For a GitHub repository, `init` asks whether to reach it over SSH or HTTPS and proposes the one
+that works with this machine's keys and credentials; git is never left asking for a password.
+Release lines default to semantic-version branches (`[0-9]+\.[0-9]+\.x`, as in `1.4.x`).
+
 Every question has a flag, so scripts and agents use the same options:
 
 ```sh

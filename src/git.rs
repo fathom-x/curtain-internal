@@ -19,6 +19,9 @@ pub fn command(dir: &Path) -> Command {
     ] {
         c.env_remove(var);
     }
+    // Never stop for a username and password: a credential helper or an SSH key answers, or
+    // the command fails with a message curtain can act on.
+    c.env("GIT_TERMINAL_PROMPT", "0");
     c
 }
 

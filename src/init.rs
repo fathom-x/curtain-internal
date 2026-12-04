@@ -35,7 +35,8 @@ pub struct InitArgs {
     /// The public integration branch
     #[arg(long, value_name = "BRANCH")]
     pub trunk: Option<String>,
-    /// Regular expression for release-line branches, such as '[0-9]+\.[0-9]+\.x'
+    /// Regular expression for release-line branches (default '[0-9]+\.[0-9]+\.x', as in
+    /// 1.4.x; '' for none)
     #[arg(long, value_name = "REGEX")]
     pub release_lines: Option<String>,
     /// A public branch that carries releases only; curtain never pushes it
@@ -166,6 +167,24 @@ impl Ui {
         }
     }
 
+    /// A multiple-choice question: the options are numbered from 1, and the answer is the
+    /// chosen index. Without a terminal it takes `proposed`.
+    fn choose(&self, question: &str, options: &[String], proposed: usize) -> Result<usize> {
+        if !self.interactive {
+            return Ok(proposed);
+        }
+        eprintln!("{question}");
+        for (i, o) in options.iter().enumerate() {
+            eprintln!("  {}) {o}", i + 1);
+        }
+        self.parsed("Choose", &(proposed + 1).to_string(), |s| {
+            match s.parse::<usize>() {
+                Ok(n) if (1..=options.len()).contains(&n) => Ok(n - 1),
+                _ => bail!("answer a number from 1 to {}", options.len()),
+            }
+        })
+    }
+
     fn step(&self, n: u8, title: &str) {
         if self.interactive {
             eprintln!("\n{n}. {title}");
@@ -246,6 +265,88 @@ fn parse_identity(s: &str) -> Result<String> {
     split_identity(s)
         .map(|(n, e)| format!("{n} <{e}>"))
         .ok_or_else(|| anyhow!("write an identity as \"Name <email>\", not {s:?}"))
+}
+
+/// Release lines named after a semantic version's major and minor parts: `1.4.x`.
+const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
+/// Release lines named after a major version: `1.x`.
+const MAJOR_RELEASE_LINES: &str = r"[0-9]+\.x";
+/// Release lines named after a year and month: `2026.12.x`.
+const CALVER_RELEASE_LINES: &str = r"[0-9]{4}\.[0-9]{2}\.x";
+
+/// The HTTPS and SSH forms of a GitHub repository URL.
+fn github_forms(url: &str) -> Option<(String, String)> {
+    let slug = crate::ci::slug_of(url)?;
+    Some((
+        format!("https://github.com/{slug}"),
+        format!("git@github.com:{slug}.git"),
+    ))
+}
+
+/// Whether git can read a remote repository with the credentials at hand, without a prompt.
+fn reachable(dir: &Path, url: &str) -> bool {
+    let mut c = git::command(dir);
+    // A probe must not stop at ssh's own questions (an unknown host key, a passphrase).
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && git::try_git(dir, ["config", "core.sshCommand"]).is_none()
+    {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    c.args(["ls-remote", "--quiet", "--heads", url])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// How to reach a GitHub repository: SSH or HTTPS, whichever works with this machine's keys
+/// and credentials (git never asks for a password here).
+fn choose_transport(ui: &Ui, root: &Path, url: String) -> Result<String> {
+    let Some((https, ssh)) = github_forms(&url) else {
+        return Ok(url);
+    };
+    let ssh_ok = reachable(root, &ssh);
+    let https_ok = reachable(root, &https);
+    let given_is_ssh = url == ssh || url.starts_with("ssh://") || url.starts_with("git@");
+    let proposed = match (ssh_ok, https_ok) {
+        (true, _) if given_is_ssh => "ssh",
+        (_, true) if !given_is_ssh => "https",
+        (true, false) => "ssh",
+        (false, true) => "https",
+        _ if given_is_ssh => "ssh",
+        _ => "https",
+    };
+    if ui.interactive {
+        eprintln!(
+            "  git can read {slug} over: SSH {}, HTTPS {}",
+            if ssh_ok { "yes" } else { "no" },
+            if https_ok { "yes" } else { "no" },
+            slug = crate::ci::slug_of(&url).unwrap_or_default()
+        );
+    }
+    let answer = ui.parsed("Reach GitHub over ssh or https?", proposed, |s| match s {
+        "ssh" | "https" => Ok(s.to_string()),
+        _ => bail!("answer ssh or https"),
+    })?;
+    let chosen = if answer == "ssh" { ssh } else { https };
+    if !ui.interactive && chosen != url && !given_is_ssh {
+        eprintln!(
+            "curtain init: {url} needs a password here; using {chosen}, which your SSH key reads"
+        );
+    }
+    if !reachable(root, &chosen) {
+        eprintln!(
+            "curtain init: git cannot read {chosen} with this machine's credentials yet. For \
+             SSH, add a key to your GitHub account (ssh -T git@github.com tests it); for HTTPS, \
+             sign in with `gh auth login` and run `gh auth setup-git`."
+        );
+    }
+    Ok(if given_is_ssh && answer == "ssh" {
+        url
+    } else {
+        chosen
+    })
 }
 
 /// The default branch of a remote repository, if it has one.
@@ -366,25 +467,57 @@ fn gather(
     a.path = match (&args.path, current) {
         (Some(p), _) => p.clone(),
         (None, Some(t)) => t.path.clone(),
-        _ => ui.line("Where is the public tree mounted?", "public")?,
+        _ => ui.line(
+            "Where in this internal repository is the public tree mounted (a submodule \
+             directory)?",
+            "public",
+        )?,
     };
     a.trunk = match (&args.trunk, current) {
         (Some(t), _) => t.clone(),
         (None, Some(t)) => t.trunk.clone(),
         _ => ui.line(
-            "Public trunk: the integration branch every reviewed change lands on",
+            &format!(
+                "Trunk of the public repository: the branch every reviewed change lands on \
+                 (staged here as {}/<trunk>)",
+                a.path
+            ),
             "dev",
         )?,
     };
     a.release_lines = match (&args.release_lines, current) {
-        (Some(r), _) => Some(r.clone()),
+        (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
         (None, Some(_)) => None,
         _ => {
-            let r = ui.line(
-                "Release-line branches, as a regular expression (blank for none)",
-                "",
-            )?;
-            (!r.is_empty()).then_some(r)
+            let options = [
+                format!("Semantic versions: 1.4.x, 2.0.x ({SEMVER_RELEASE_LINES})"),
+                format!("Major versions: 1.x, 2.x ({MAJOR_RELEASE_LINES})"),
+                format!("Calendar versions: 2026.12.x, 2027.03.x ({CALVER_RELEASE_LINES})"),
+                "None: only the trunk and the release branch".to_string(),
+                "Custom: a regular expression of my own".to_string(),
+            ];
+            match ui.choose(
+                "Release-line branches of the public repository (maintenance branches that \
+                 take backports, which land and publish like the trunk):",
+                &options,
+                0,
+            )? {
+                0 => Some(SEMVER_RELEASE_LINES.to_string()),
+                1 => Some(MAJOR_RELEASE_LINES.to_string()),
+                2 => Some(CALVER_RELEASE_LINES.to_string()),
+                3 => None,
+                _ => {
+                    let r = ui.parsed("Regular expression for release-line branches", "", |s| {
+                        if s.is_empty() {
+                            bail!("a regular expression is required")
+                        }
+                        regex::Regex::new(&format!("^(?:{s})$"))
+                            .map(|_| s.to_string())
+                            .map_err(|e| anyhow!("not a regular expression: {e}"))
+                    })?;
+                    Some(r)
+                }
+            }
         }
     };
     a.release_pointer = match (&args.release_pointer, current) {
@@ -399,11 +532,14 @@ fn gather(
                 default.as_str()
             };
             let r = ui.line(
-                "Release branch: fed from the trunk, moved by a maintainer to a signed \
-                 release, never by curtain (blank for none)",
-                proposed,
+                &format!(
+                    "Release branch of the public repository, fed by {trunk}: it moves only \
+                     when you release, to a signed commit already on {trunk} (- for none)",
+                    trunk = a.trunk
+                ),
+                if proposed.is_empty() { "-" } else { proposed },
             )?;
-            (!r.is_empty()).then_some(r)
+            (!r.is_empty() && r != "-").then_some(r)
         }
     };
     if a.release_pointer.as_deref() == Some(a.trunk.as_str()) {
@@ -427,7 +563,9 @@ fn gather(
             .clone()
             .or_else(|| current.and_then(|t| t.release_lines.clone()));
         match release.as_deref() {
-            Some(r"[0-9]+\.[0-9]+\.x") => proposed.push("[0-9]*.x".into()),
+            Some(SEMVER_RELEASE_LINES | MAJOR_RELEASE_LINES | CALVER_RELEASE_LINES) => {
+                proposed.push("[0-9]*.x".into())
+            }
             Some(r) if ui.interactive => eprintln!(
                 "  The release lines ({r}) need a glob below too, so the ruleset protects them"
             ),
@@ -1206,6 +1344,20 @@ pub fn run(args: InitArgs) -> Result<()> {
         bail!("a directory argument goes with --from-public");
     }
 
+    if ui.interactive {
+        eprintln!(
+            "curtain init links this internal repository to a public one.\n\n\
+             The public repository is mounted here as a submodule (the public tree). Its history\n\
+             is staged on branches of this repository, checked, reviewed in pull requests here,\n\
+             and published unchanged. Your agents, their notes and their attribution stay here.\n\n\
+             The wizard asks about the public tree, the people who may appear in its history,\n\
+             the agents and what happens to their attribution, and the rules. It then shows\n\
+             curtain.toml as a diff and the files it will write. Nothing is written before you\n\
+             agree, and nothing is ever committed or pushed. Press Enter to take a proposed\n\
+             answer in [brackets]."
+        );
+    }
+
     // 1. Direction.
     ui.step(1, "Direction");
     let here = git::try_git(&cwd, ["rev-parse", "--show-toplevel"]).map(PathBuf::from);
@@ -1324,6 +1476,11 @@ pub fn run(args: InitArgs) -> Result<()> {
         },
     };
 
+    let url = if existing.is_none() {
+        choose_transport(&ui, &root, url)?
+    } else {
+        url
+    };
     let answers = gather(&args, &ui, &root, existing.as_ref(), url)?;
     let fresh = existing.is_none();
     let mut doc: DocumentMut = old_text
@@ -1543,6 +1700,24 @@ pub fn regenerate(repo: &Repo) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn github_urls_have_an_https_and_an_ssh_form() {
+        for url in [
+            "https://github.com/acme/widget",
+            "https://github.com/acme/widget.git",
+            "git@github.com:acme/widget.git",
+        ] {
+            assert_eq!(
+                super::github_forms(url),
+                Some((
+                    "https://github.com/acme/widget".to_string(),
+                    "git@github.com:acme/widget.git".to_string()
+                ))
+            );
+        }
+        assert_eq!(super::github_forms("/srv/git/widget.git"), None);
+    }
+
     use super::*;
 
     fn answers() -> Answers {
