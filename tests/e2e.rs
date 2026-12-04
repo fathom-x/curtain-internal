@@ -296,8 +296,8 @@ fn init_without_a_terminal_names_the_missing_flag() {
         r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent housebot --yes"#,
     )
     .assert_fails("needs patterns");
-    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent claude=neutral --yes"#)
-        .assert_fails("--neutral-trailer");
+    w.sh("priv", r#"curtain init --public "$ROOT/widget.git" --trunk main --human "A <a@b.c>" --agent claude=replace --yes"#)
+        .assert_fails("--replacement-trailer");
     assert!(
         !w.path("priv/curtain.toml").exists(),
         "a refused init writes nothing"
@@ -383,11 +383,11 @@ Body.""#,
 }
 
 #[test]
-fn neutral_and_keep_policies() {
+fn replace_and_keep_policies() {
     let w = World::linked("");
     w.sh(
         "priv",
-        r#"curtain init --yes --agent claude=neutral --agent codex=keep --neutral-trailer "Co-authored-by: AI <ai@acme.example>""#,
+        r#"curtain init --yes --agent claude=replace --agent codex=keep --replacement-trailer "Co-authored-by: AI <ai@acme.example>""#,
     )
     .assert_ok();
     let msg = "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Codex <codex@openai.com>\nCo-authored-by: Copilot <c@github.com>\n";

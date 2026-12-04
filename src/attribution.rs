@@ -23,7 +23,7 @@ pub struct Agent {
 
 pub struct Agents {
     pub agents: Vec<Agent>,
-    pub neutral: Option<String>,
+    pub replacement: Option<String>,
     credit: Regex,
 }
 
@@ -99,7 +99,7 @@ impl Agents {
         }
         Ok(Agents {
             agents,
-            neutral: config.attribution.neutral_trailer.clone(),
+            replacement: config.attribution.replacement_trailer.clone(),
             credit: Regex::new(CREDIT_TRAILER).expect("built-in pattern"),
         })
     }
@@ -112,15 +112,15 @@ impl Agents {
         })
     }
 
-    fn is_neutral_line(&self, line: &str) -> bool {
-        self.neutral
+    fn is_replacement_line(&self, line: &str) -> bool {
+        self.replacement
             .as_deref()
             .is_some_and(|n| line.trim().eq_ignore_ascii_case(n.trim()))
     }
 
     /// Every stretch of `line` that is some agent's attribution, in order, not overlapping.
     pub fn scan(&self, line: &str) -> Vec<Hit> {
-        if self.is_neutral_line(line) {
+        if self.is_replacement_line(line) {
             return vec![];
         }
         // Markers: where a credit trailer starts, and where an agent's own line starts.
@@ -199,19 +199,19 @@ impl Agents {
         hits
     }
 
-    /// Applies the policies to a whole commit message: drops what `drop` and `neutral` agents
-    /// wrote, adds the one neutral line when a `neutral` agent was credited, and leaves `keep`
+    /// Applies the policies to a whole commit message: drops what `drop` and `replace` agents
+    /// wrote, adds the one replacement line when a `replace` agent was credited, and leaves `keep`
     /// agents and people alone.
     pub fn rewrite(&self, text: &str) -> String {
-        let mut neutral_needed = false;
+        let mut replacement_needed = false;
         let mut out: Vec<String> = vec![];
         for line in text.replace("\r\n", "\n").split('\n') {
             if line.starts_with('#') {
                 out.push(line.to_string());
                 continue;
             }
-            if self.is_neutral_line(line) {
-                neutral_needed = true;
+            if self.is_replacement_line(line) {
+                replacement_needed = true;
                 continue;
             }
             let mut kept = String::new();
@@ -221,7 +221,7 @@ impl Agents {
                 if policy == Policy::Keep || h.start < at {
                     continue;
                 }
-                neutral_needed |= policy == Policy::Neutral;
+                replacement_needed |= policy == Policy::Replace;
                 kept.push_str(&line[at..h.start]);
                 at = h.end;
             }
@@ -242,14 +242,14 @@ impl Agents {
         while squeezed.last().is_some_and(|l| l.is_empty()) {
             squeezed.pop();
         }
-        if neutral_needed && let Some(neutral) = &self.neutral {
+        if replacement_needed && let Some(replacement) = &self.replacement {
             let trailer = Regex::new(r"^[\w-]+: \S").expect("built-in pattern");
             let after_trailer =
                 squeezed.len() > 1 && squeezed.last().is_some_and(|l| trailer.is_match(l));
             if !after_trailer {
                 squeezed.push(String::new());
             }
-            squeezed.push(neutral.clone());
+            squeezed.push(replacement.clone());
         }
         let mut s = squeezed.join("\n");
         s.push('\n');
@@ -355,10 +355,10 @@ mod tests {
     }
 
     #[test]
-    fn neutral_replaces_with_the_one_line() {
+    fn replace_uses_the_one_line() {
         let a = agents(
-            "[contributors.claude]\nkind = \"agent\"\nattribution = \"neutral\"\n\
-             [attribution]\nneutral_trailer = \"Co-authored-by: AI <ai@acme.example>\"\n",
+            "[contributors.claude]\nkind = \"agent\"\nattribution = \"replace\"\n\
+             [attribution]\nreplacement_trailer = \"Co-authored-by: AI <ai@acme.example>\"\n",
         );
         let msg =
             format!("Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nClaude-Session: {S}\n");

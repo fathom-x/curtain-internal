@@ -59,7 +59,7 @@ pub struct InitArgs {
     /// A public signing key: key=pgp:FINGERPRINT or key="ssh-ed25519 AAAA..."
     #[arg(long = "signing-key", value_name = "KEY=SPEC")]
     pub signing_keys: Vec<String>,
-    /// An agent and its attribution policy: name or name=drop|neutral|keep (`all` is every agent curtain knows)
+    /// An agent and its attribution policy: name or name=drop|replace|keep (`all` is every agent curtain knows)
     #[arg(long = "agent", value_name = "NAME[=POLICY]")]
     pub agents: Vec<String>,
     /// A pattern that recognises an agent (Rust regex syntax): name=regex
@@ -68,9 +68,9 @@ pub struct InitArgs {
     /// The policy for agents nobody listed
     #[arg(long, value_name = "POLICY")]
     pub unlisted_agents: Option<Policy>,
-    /// The one line that replaces attribution under the neutral policy
-    #[arg(long, value_name = "TRAILER")]
-    pub neutral_trailer: Option<String>,
+    /// The one line that replaces attribution under the replace policy
+    #[arg(long, value_name = "TRAILER", alias = "neutral-trailer")]
+    pub replacement_trailer: Option<String>,
     /// Should all releases be signed? yes sets require = "releases", no sets "none"
     #[arg(long, value_name = "yes|no", value_parser = yes_no)]
     pub sign_releases: Option<bool>,
@@ -219,7 +219,7 @@ struct Answers {
     humans: BTreeMap<String, Human>,
     agents: BTreeMap<String, AgentEntry>,
     unlisted: Option<Policy>,
-    neutral: Option<String>,
+    replacement: Option<String>,
     require: Option<Require>,
     private_names: Vec<String>,
     tracker_refs: Option<String>,
@@ -306,13 +306,13 @@ fn reachable(dir: &Path, url: &str) -> bool {
 /// and credentials (git never asks for a password here).
 /// What a public commit says about an agent that helped write it.
 fn ask_policy(ui: &Ui, who: &str) -> Result<Policy> {
-    const POLICIES: [Policy; 3] = [Policy::Drop, Policy::Neutral, Policy::Keep];
+    const POLICIES: [Policy; 3] = [Policy::Drop, Policy::Replace, Policy::Keep];
     let options = [
         "Drop: remove its co-author trailer, session link and \"Generated with\" footer \
          (recommended)"
             .to_string(),
-        "Neutral: replace them with one co-author line of your own, such as \
-         Co-authored-by: AI <ai@your-domain>, the same for every neutral agent"
+        "Replace: swap them for one co-author line of your own, such as \
+         Co-authored-by: AI <ai@your-domain>, the same for every agent set to replace"
             .to_string(),
         "Keep: leave its attribution as the agent wrote it".to_string(),
     ];
@@ -968,21 +968,21 @@ fn gather(
         _ => None,
     };
     let default_policy = existing.map(|c| c.attribution.default).unwrap_or_default();
-    let neutral_used = a.unlisted == Some(Policy::Neutral)
+    let replace_used = a.unlisted == Some(Policy::Replace)
         || a.agents
             .values()
-            .any(|e| e.policy.unwrap_or(default_policy) == Policy::Neutral);
-    let have_neutral = existing.and_then(|c| c.attribution.neutral_trailer.clone());
-    a.neutral = match (&args.neutral_trailer, neutral_used, have_neutral) {
+            .any(|e| e.policy.unwrap_or(default_policy) == Policy::Replace);
+    let have_replacement = existing.and_then(|c| c.attribution.replacement_trailer.clone());
+    a.replacement = match (&args.replacement_trailer, replace_used, have_replacement) {
         (Some(t), _, _) => Some(t.clone()),
         (None, true, None) => {
             if !ui.interactive {
                 bail!(
-                    "the neutral policy needs --neutral-trailer \"Co-authored-by: AI <address the project owns>\""
+                    "the replace policy needs --replacement-trailer \"Co-authored-by: AI <address the project owns>\""
                 );
             }
             Some(ui.parsed(
-                "The neutral line (Co-authored-by: Name <address the project owns>)",
+                "The replacement line (Co-authored-by: Name <address the project owns>)",
                 "",
                 |s| {
                     let ok = s.to_ascii_lowercase().starts_with("co-authored-by: ")
@@ -1216,7 +1216,7 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
         let c = if first {
             "Who may appear in public history, and how. A human commits under `public`;\n\
              CURTAIN_IDENTITY picks one per clone. An agent is recognised by a built-in preset\n\
-             or its own patterns, and its attribution is dropped, made neutral, or kept."
+             or its own patterns, and its attribution is dropped, replaced, or kept."
         } else {
             ""
         };
@@ -1244,13 +1244,13 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
         }
     }
 
-    if fresh || a.unlisted.is_some() || a.neutral.is_some() {
+    if fresh || a.unlisted.is_some() || a.replacement.is_some() {
         let t = table(
             doc,
             &["attribution"],
             "default: for an agent entry that sets no policy. unlisted_agents: the built-in\n\
-             presets still catch agents nobody listed. neutral_trailer: the one line the\n\
-             neutral policy leaves, at an address the project owns.",
+             presets still catch agents nobody listed. replacement_trailer: the one line the\n\
+             replace policy leaves, at an address the project owns.",
         );
         if fresh {
             set(t, "default", "drop".into());
@@ -1258,8 +1258,8 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
         if let Some(p) = a.unlisted {
             set(t, "unlisted_agents", p.as_str().into());
         }
-        if let Some(n) = &a.neutral {
-            set(t, "neutral_trailer", n.as_str().into());
+        if let Some(n) = &a.replacement {
+            set(t, "replacement_trailer", n.as_str().into());
         }
     }
 
