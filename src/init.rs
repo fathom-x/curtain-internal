@@ -167,6 +167,24 @@ impl Ui {
         }
     }
 
+    /// A multiple-choice question: the options are numbered from 1, and the answer is the
+    /// chosen index. Without a terminal it takes `proposed`.
+    fn choose(&self, question: &str, options: &[String], proposed: usize) -> Result<usize> {
+        if !self.interactive {
+            return Ok(proposed);
+        }
+        eprintln!("{question}");
+        for (i, o) in options.iter().enumerate() {
+            eprintln!("  {}) {o}", i + 1);
+        }
+        self.parsed("Choose", &(proposed + 1).to_string(), |s| {
+            match s.parse::<usize>() {
+                Ok(n) if (1..=options.len()).contains(&n) => Ok(n - 1),
+                _ => bail!("answer a number from 1 to {}", options.len()),
+            }
+        })
+    }
+
     fn step(&self, n: u8, title: &str) {
         if self.interactive {
             eprintln!("\n{n}. {title}");
@@ -251,6 +269,8 @@ fn parse_identity(s: &str) -> Result<String> {
 
 /// Release lines named after a semantic version's major and minor parts: `1.4.x`.
 const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
+/// Release lines named after a major version: `1.x`.
+const MAJOR_RELEASE_LINES: &str = r"[0-9]+\.x";
 
 /// The HTTPS and SSH forms of a GitHub repository URL.
 fn github_forms(url: &str) -> Option<(String, String)> {
@@ -467,12 +487,33 @@ fn gather(
         (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
         (None, Some(_)) => None,
         _ => {
-            let r = ui.line(
-                "Release-line branches of the public repository, such as 1.4.x, as a regular \
-                 expression (- for none)",
-                SEMVER_RELEASE_LINES,
-            )?;
-            (!r.is_empty() && r != "-").then_some(r)
+            let options = [
+                format!("Semantic versions: 1.4.x, 2.0.x ({SEMVER_RELEASE_LINES})"),
+                format!("Major versions: 1.x, 2.x ({MAJOR_RELEASE_LINES})"),
+                "None: only the trunk and the release branch".to_string(),
+                "Custom: a regular expression of my own".to_string(),
+            ];
+            match ui.choose(
+                "Release-line branches of the public repository (maintenance branches that \
+                 take backports, which land and publish like the trunk):",
+                &options,
+                0,
+            )? {
+                0 => Some(SEMVER_RELEASE_LINES.to_string()),
+                1 => Some(MAJOR_RELEASE_LINES.to_string()),
+                2 => None,
+                _ => {
+                    let r = ui.parsed("Regular expression for release-line branches", "", |s| {
+                        if s.is_empty() {
+                            bail!("a regular expression is required")
+                        }
+                        regex::Regex::new(&format!("^(?:{s})$"))
+                            .map(|_| s.to_string())
+                            .map_err(|e| anyhow!("not a regular expression: {e}"))
+                    })?;
+                    Some(r)
+                }
+            }
         }
     };
     a.release_pointer = match (&args.release_pointer, current) {
@@ -518,7 +559,9 @@ fn gather(
             .clone()
             .or_else(|| current.and_then(|t| t.release_lines.clone()));
         match release.as_deref() {
-            Some(SEMVER_RELEASE_LINES) => proposed.push("[0-9]*.x".into()),
+            Some(SEMVER_RELEASE_LINES) | Some(MAJOR_RELEASE_LINES) => {
+                proposed.push("[0-9]*.x".into())
+            }
             Some(r) if ui.interactive => eprintln!(
                 "  The release lines ({r}) need a glob below too, so the ruleset protects them"
             ),
