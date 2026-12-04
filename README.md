@@ -148,7 +148,7 @@ commit is published and a fast-forward of the release branch, and moves the rele
 [contributors.ada]
 kind = "human"
 public = "Ada Lovelace <ada@acme.example>"
-aliases = ["ada@home.example"]        # addresses that must never go public
+aliases = ["ada@home.example"]        # other addresses of theirs, kept out of public commits and files
 signing_keys = ["pgp:0123...4567", "ssh-ed25519 AAAA..."]
 
 [contributors.claude]

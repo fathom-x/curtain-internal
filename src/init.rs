@@ -53,7 +53,7 @@ pub struct InitArgs {
     /// A person and their public identity: "Name <email>" or key="Name <email>"
     #[arg(long = "human", value_name = "IDENTITY")]
     pub humans: Vec<String>,
-    /// An address of a person that must never go public: key=address
+    /// Another email address of a person, kept out of public commits and files: key=address
     #[arg(long = "alias", value_name = "KEY=ADDRESS")]
     pub aliases: Vec<String>,
     /// A public signing key: key=pgp:FINGERPRINT or key="ssh-ed25519 AAAA..."
@@ -706,7 +706,8 @@ fn gather(
                 }
             })?;
             let aliases = ui.line(
-                "  Addresses of theirs that must never go public (comma-separated)",
+                "  Their other email addresses (work, personal), kept out of public commits and files \
+                 (comma-separated, blank for none)",
                 "",
             )?;
             let human = a.humans.entry(key).or_default();
