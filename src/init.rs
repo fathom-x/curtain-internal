@@ -455,7 +455,11 @@ fn gather(
         (Some(t), _) => t.clone(),
         (None, Some(t)) => t.trunk.clone(),
         _ => ui.line(
-            "Public trunk: the integration branch every reviewed change lands on",
+            &format!(
+                "Trunk of the public repository: the branch every reviewed change lands on \
+                 (staged here as {}/<trunk>)",
+                a.path
+            ),
             "dev",
         )?,
     };
@@ -464,7 +468,8 @@ fn gather(
         (None, Some(_)) => None,
         _ => {
             let r = ui.line(
-                "Release-line branches, such as 1.4.x, as a regular expression (- for none)",
+                "Release-line branches of the public repository, such as 1.4.x, as a regular \
+                 expression (- for none)",
                 SEMVER_RELEASE_LINES,
             )?;
             (!r.is_empty() && r != "-").then_some(r)
@@ -483,8 +488,8 @@ fn gather(
             };
             let r = ui.line(
                 &format!(
-                    "Release branch, fed by {trunk}: it moves only when you release, to a \
-                     signed commit already on {trunk} (- for none)",
+                    "Release branch of the public repository, fed by {trunk}: it moves only \
+                     when you release, to a signed commit already on {trunk} (- for none)",
                     trunk = a.trunk
                 ),
                 if proposed.is_empty() { "-" } else { proposed },
