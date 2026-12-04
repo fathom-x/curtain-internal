@@ -1822,24 +1822,37 @@ pub fn run(args: InitArgs) -> Result<()> {
                 Err(e) => eprintln!("{e:#}"),
             }
         }
-        if committed
-            && trunk_pushed
-            && ui.confirm(
-                "Run `curtain apply` now? It needs admin rights on both repositories, shows \
-                 its plan and asks again before changing anything",
-                true,
-            )?
-        {
-            match crate::apply::run(
-                &repo,
-                crate::apply::Options {
-                    yes: false,
-                    dry_run: false,
-                    publish: false,
-                },
-            ) {
-                Ok(()) => applied = true,
-                Err(e) => eprintln!("curtain apply: {e:#}"),
+        if committed && trunk_pushed {
+            let options = [
+                "Show its plan only, changing nothing (curtain apply --dry-run)".to_string(),
+                "Apply it now: it shows the plan and asks again before changing anything"
+                    .to_string(),
+                "Skip it for now".to_string(),
+            ];
+            let apply = |dry_run: bool, yes: bool| {
+                crate::apply::run(
+                    &repo,
+                    crate::apply::Options {
+                        yes,
+                        dry_run,
+                        publish: false,
+                    },
+                )
+                .map_err(|e| eprintln!("curtain apply: {e:#}"))
+                .is_ok()
+            };
+            match ui.choose(
+                "\nThe repository settings (`curtain apply`, admin rights on both repositories):",
+                &options,
+                0,
+            )? {
+                0 => {
+                    if apply(true, false) && ui.confirm("Apply this plan now?", false)? {
+                        applied = apply(false, true);
+                    }
+                }
+                1 => applied = apply(false, false),
+                _ => {}
             }
         }
     }
