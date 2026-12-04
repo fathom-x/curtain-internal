@@ -250,6 +250,26 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
 }
 
 #[test]
+fn init_lists_every_known_agent_with_all() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent all=drop --yes"#
+        ),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    for agent in ["claude", "copilot", "codex", "cursor", "gemini", "devin"] {
+        assert!(
+            toml.contains(&format!("[contributors.{agent}]")),
+            "{agent}: {toml}"
+        );
+    }
+    assert!(!toml.contains("[contributors.all]"), "{toml}");
+}
+
+#[test]
 fn init_without_a_terminal_names_the_missing_flag() {
     let w = World::new();
     w.sh("priv", "curtain init </dev/null")

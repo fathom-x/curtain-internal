@@ -59,7 +59,7 @@ pub struct InitArgs {
     /// A public signing key: key=pgp:FINGERPRINT or key="ssh-ed25519 AAAA..."
     #[arg(long = "signing-key", value_name = "KEY=SPEC")]
     pub signing_keys: Vec<String>,
-    /// An agent and its attribution policy: name or name=drop|neutral|keep
+    /// An agent and its attribution policy: name or name=drop|neutral|keep (`all` is every agent curtain knows)
     #[arg(long = "agent", value_name = "NAME[=POLICY]")]
     pub agents: Vec<String>,
     /// A pattern that recognises an agent (Rust regex syntax): name=regex
@@ -268,6 +268,8 @@ fn parse_identity(s: &str) -> Result<String> {
 }
 
 /// Release lines named after a semantic version's major and minor parts: `1.4.x`.
+/// The answer (and `--agent` value) that lists every agent curtain knows.
+const ALL_AGENTS: &str = "all";
 const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
 /// Release lines named after a major version: `1.x`.
 const MAJOR_RELEASE_LINES: &str = r"[0-9]+\.x";
@@ -828,6 +830,7 @@ fn gather(
         }
     }
     let listed_before = a.agents.len();
+    let mut listed: Vec<(String, Option<Policy>)> = vec![];
     for ag in &args.agents {
         let (name, policy) = match ag.split_once('=') {
             Some((n, p)) => (
@@ -836,6 +839,18 @@ fn gather(
             ),
             None => (ag.trim(), None),
         };
+        if name == ALL_AGENTS {
+            listed.extend(
+                presets::names()
+                    .into_iter()
+                    .map(|n| (n.to_string(), policy)),
+            );
+        } else {
+            listed.push((name.to_string(), policy));
+        }
+    }
+    for (name, policy) in &listed {
+        let (name, policy) = (name.as_str(), *policy);
         if !valid_name(name) {
             bail!("--agent {name:?} may only use letters, digits, - and _");
         }
@@ -871,20 +886,47 @@ fn gather(
         }
         let answer = ui.line(
             &format!(
-                "Which agents work here? (comma-separated; known: {})",
+                "Which agents work here? (comma-separated, or {ALL_AGENTS}; known: {})",
                 presets::names().join(", ")
             ),
             &proposed.join(", "),
         )?;
+        let mut names = vec![];
+        let mut all = false;
         for name in split_list(&answer) {
+            if name.eq_ignore_ascii_case(ALL_AGENTS) {
+                all = true;
+                for n in presets::names() {
+                    if !names.iter().any(|x| x == n) {
+                        names.push(n.to_string());
+                    }
+                }
+            } else if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        // With every known agent, one answer covers them all.
+        let shared = if all {
+            Some(ui.parsed(
+                "  Attribution of these agents in public commits (drop, neutral, keep)",
+                "drop",
+                |s| s.parse::<Policy>(),
+            )?)
+        } else {
+            None
+        };
+        for name in names {
             if !valid_name(&name) || a.humans.contains_key(&name) {
                 bail!("{name:?} is not usable as an agent name");
             }
-            let policy = ui.parsed(
-                &format!("  Attribution of {name} in public commits (drop, neutral, keep)"),
-                "drop",
-                |s| s.parse::<Policy>(),
-            )?;
+            let policy = match shared {
+                Some(p) => p,
+                None => ui.parsed(
+                    &format!("  Attribution of {name} in public commits (drop, neutral, keep)"),
+                    "drop",
+                    |s| s.parse::<Policy>(),
+                )?,
+            };
             let mut patterns = vec![];
             if presets::get(&name).is_none() {
                 let p = ui.line(
