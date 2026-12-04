@@ -1750,6 +1750,100 @@ pub fn run(args: InitArgs) -> Result<()> {
         let _ = git::git(&root, ["submodule", "absorbgitdirs", "--", p]);
         started_empty = true;
     }
+    // Offer to do the next steps here, each on its own yes, in the order they depend on.
+    let has_origin = git::try_git(&root, ["remote", "get-url", "origin"]).is_some();
+    let staging = format!("{prefix}{trunk}");
+    let mut committed = false;
+    let mut trunk_pushed = false;
+    let mut applied = false;
+    if ui.interactive && setup_note.is_none() && has_origin {
+        let mut paths: Vec<String> = vec![config::FILE.into(), p.clone()];
+        paths.extend(files.iter().map(|(path, _, _)| path.clone()));
+        if root.join(".gitmodules").exists() {
+            paths.push(".gitmodules".into());
+        }
+        let branch = git::try_git(&root, ["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap_or_else(|| "HEAD".into());
+        if ui.confirm(
+            &format!("\nCommit these files here and push {branch} of the private repository?"),
+            true,
+        )? {
+            let mut add = vec!["add".to_string(), "--".into()];
+            add.extend(paths);
+            git::git(&root, add.iter().map(String::as_str))?;
+            let staged = git::try_git(&root, ["diff", "--cached", "--name-only"])
+                .is_some_and(|o| !o.is_empty());
+            if staged {
+                git::git(
+                    &root,
+                    [
+                        "commit",
+                        "--quiet",
+                        "-m",
+                        "Link the public tree with curtain",
+                    ],
+                )?;
+            }
+            match git::git(&root, ["push", "--quiet", "origin", "HEAD"]) {
+                Ok(_) => {
+                    println!("committed and pushed {branch}");
+                    committed = true;
+                }
+                Err(e) => eprintln!("{e:#}"),
+            }
+        }
+        let dir = repo.tree_path(tree);
+        let on_origin = git::try_git(
+            &dir,
+            [
+                "ls-remote",
+                "--heads",
+                "origin",
+                &format!("refs/heads/{staging}"),
+            ],
+        )
+        .is_some_and(|o| !o.is_empty());
+        if on_origin {
+            trunk_pushed = true;
+        } else if (has_commit || started_empty)
+            && git::rev(&dir, &format!("refs/heads/{staging}")).is_some()
+            && ui.confirm(
+                &format!(
+                    "Create the staging trunk: push {staging} from {p}/ to the private repository?"
+                ),
+                true,
+            )?
+        {
+            match git::git(&dir, ["push", "--quiet", "origin", &staging]) {
+                Ok(_) => {
+                    println!("pushed {staging}");
+                    trunk_pushed = true;
+                }
+                Err(e) => eprintln!("{e:#}"),
+            }
+        }
+        if committed
+            && trunk_pushed
+            && ui.confirm(
+                "Run `curtain apply` now? It needs admin rights on both repositories, shows \
+                 its plan and asks again before changing anything",
+                true,
+            )?
+        {
+            match crate::apply::run(
+                &repo,
+                crate::apply::Options {
+                    yes: false,
+                    dry_run: false,
+                    publish: false,
+                },
+            ) {
+                Ok(()) => applied = true,
+                Err(e) => eprintln!("curtain apply: {e:#}"),
+            }
+        }
+    }
+
     println!("\nWhat is left, by hand:");
     let mut n = 0;
     let mut step = |text: String| {
@@ -1765,17 +1859,19 @@ pub fn run(args: InitArgs) -> Result<()> {
                 .into(),
         );
     }
-    step("Review the changes, commit them and push the private repository.".into());
-    if started_empty {
+    if !committed {
+        step("Review the changes, commit them and push the private repository.".into());
+    }
+    if !trunk_pushed && started_empty {
         step(format!(
             "The public repository is empty, so {p}/ starts with an empty first commit on \
              {prefix}{trunk}. Create the staging trunk from it: git -C {p} push origin {prefix}{trunk}"
         ));
-    } else if has_commit {
+    } else if !trunk_pushed && has_commit {
         step(format!(
             "Create the staging trunk: git -C {p} push origin {prefix}{trunk}"
         ));
-    } else {
+    } else if !trunk_pushed {
         step(format!(
             "The public repository is empty: once this clone is set up, make an empty first \
              commit on {prefix}{trunk} in {p}/, push it, and `git add {p}` here."
@@ -1792,16 +1888,20 @@ pub fn run(args: InitArgs) -> Result<()> {
             )
         })
         .unwrap_or_default();
-    step(format!(
-        "With admin rights on both repositories, run `curtain apply`: it shows its plan, then \
+    if applied {
+        step("Run `curtain apply` again after the first sync.".into());
+    } else {
+        step(format!(
+            "With admin rights on both repositories, run `curtain apply`: it shows its plan, then \
          adds a branch ruleset targeting the staging mainlines ({}) that restricts updates, \
          blocks force pushes and deletions, requires the `curtain-gate` status and lets only \
          deploy keys bypass it (which also keeps the merge button disabled). Leave the rest of \
          {prefix}* out of it: those are topic branches.{release} It also creates the \
          `curtain-staging` and `curtain-publish` environments, limited to the default branch, \
          and the two deploy keys stored in them. Run it again after the first sync.",
-        tree.ruleset_targets().join(", ")
-    ));
+            tree.ruleset_targets().join(", ")
+        ));
+    }
     step("Turn publishing on: curtain apply --publish".into());
     if repo.config.curtain.sha256.is_empty() {
         step("Record the release checksums CI installs from: curtain pin".into());
