@@ -705,14 +705,22 @@ fn gather(
                     bail!("letters, digits, - and _ only")
                 }
             })?;
-            let aliases = ui.line(
-                "  Their other email addresses (work, personal), kept out of public commits and files \
-                 (comma-separated, blank for none)",
+            let personal = ui.line(
+                "  Their personal details to keep out of public commits and files: other email \
+                 addresses, names, handles (comma-separated, blank for none)",
                 "",
             )?;
+            let (aliases, names): (Vec<String>, Vec<String>) = split_list(&personal)
+                .into_iter()
+                .partition(|x| x.contains('@'));
+            for n in names {
+                if !a.private_names.contains(&n) {
+                    a.private_names.push(n);
+                }
+            }
             let human = a.humans.entry(key).or_default();
             human.public = public;
-            human.aliases = split_list(&aliases);
+            human.aliases = aliases;
             if !ui.confirm("Add another person?", false)? {
                 break;
             }
@@ -942,7 +950,11 @@ fn gather(
 
     // 5. Rules.
     ui.step(5, "Rules: what must not appear in the public tree");
-    a.private_names = args.private_names.clone();
+    for n in &args.private_names {
+        if !a.private_names.contains(n) {
+            a.private_names.push(n.clone());
+        }
+    }
     a.forbid_patterns = args.forbid_patterns.clone();
     for p in &a.forbid_patterns {
         regex::Regex::new(p).with_context(|| format!("--forbid-pattern {p:?}"))?;
@@ -958,7 +970,11 @@ fn gather(
             None => "Private names to forbid; this repository's own is automatic (comma-separated)"
                 .into(),
         };
-        a.private_names = split_list(&ui.line(&question, "")?);
+        for n in split_list(&ui.line(&question, "")?) {
+            if !a.private_names.contains(&n) {
+                a.private_names.push(n);
+            }
+        }
     }
     a.tracker_refs = match (&args.tracker_refs, fresh) {
         (Some(t), _) => Some(t.clone()),
