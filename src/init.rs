@@ -271,6 +271,8 @@ fn parse_identity(s: &str) -> Result<String> {
 const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
 /// Release lines named after a major version: `1.x`.
 const MAJOR_RELEASE_LINES: &str = r"[0-9]+\.x";
+/// Release lines named after a year and month: `2026.12.x`.
+const CALVER_RELEASE_LINES: &str = r"[0-9]{4}\.[0-9]{2}\.x";
 
 /// The HTTPS and SSH forms of a GitHub repository URL.
 fn github_forms(url: &str) -> Option<(String, String)> {
@@ -490,6 +492,7 @@ fn gather(
             let options = [
                 format!("Semantic versions: 1.4.x, 2.0.x ({SEMVER_RELEASE_LINES})"),
                 format!("Major versions: 1.x, 2.x ({MAJOR_RELEASE_LINES})"),
+                format!("Calendar versions: 2026.12.x, 2027.03.x ({CALVER_RELEASE_LINES})"),
                 "None: only the trunk and the release branch".to_string(),
                 "Custom: a regular expression of my own".to_string(),
             ];
@@ -501,7 +504,8 @@ fn gather(
             )? {
                 0 => Some(SEMVER_RELEASE_LINES.to_string()),
                 1 => Some(MAJOR_RELEASE_LINES.to_string()),
-                2 => None,
+                2 => Some(CALVER_RELEASE_LINES.to_string()),
+                3 => None,
                 _ => {
                     let r = ui.parsed("Regular expression for release-line branches", "", |s| {
                         if s.is_empty() {
@@ -559,7 +563,7 @@ fn gather(
             .clone()
             .or_else(|| current.and_then(|t| t.release_lines.clone()));
         match release.as_deref() {
-            Some(SEMVER_RELEASE_LINES) | Some(MAJOR_RELEASE_LINES) => {
+            Some(SEMVER_RELEASE_LINES | MAJOR_RELEASE_LINES | CALVER_RELEASE_LINES) => {
                 proposed.push("[0-9]*.x".into())
             }
             Some(r) if ui.interactive => eprintln!(
