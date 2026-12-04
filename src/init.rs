@@ -304,6 +304,26 @@ fn reachable(dir: &Path, url: &str) -> bool {
 
 /// How to reach a GitHub repository: SSH or HTTPS, whichever works with this machine's keys
 /// and credentials (git never asks for a password here).
+/// What a public commit says about an agent that helped write it.
+fn ask_policy(ui: &Ui, who: &str) -> Result<Policy> {
+    const POLICIES: [Policy; 3] = [Policy::Drop, Policy::Neutral, Policy::Keep];
+    let options = [
+        "Drop: remove its co-author trailer, session link and \"Generated with\" footer \
+         (recommended)"
+            .to_string(),
+        "Neutral: replace them with one co-author line of your own, such as \
+         Co-authored-by: AI <ai@your-domain>, the same for every neutral agent"
+            .to_string(),
+        "Keep: leave its attribution as the agent wrote it".to_string(),
+    ];
+    let i = ui.choose(
+        &format!("What should public commits say about {who}?"),
+        &options,
+        0,
+    )?;
+    Ok(POLICIES[i])
+}
+
 fn choose_transport(ui: &Ui, root: &Path, url: String) -> Result<String> {
     let Some((https, ssh)) = github_forms(&url) else {
         return Ok(url);
@@ -907,11 +927,7 @@ fn gather(
         }
         // With every known agent, one answer covers them all.
         let shared = if all {
-            Some(ui.parsed(
-                "  Attribution of these agents in public commits (drop, neutral, keep)",
-                "drop",
-                |s| s.parse::<Policy>(),
-            )?)
+            Some(ask_policy(ui, "these agents")?)
         } else {
             None
         };
@@ -921,11 +937,7 @@ fn gather(
             }
             let policy = match shared {
                 Some(p) => p,
-                None => ui.parsed(
-                    &format!("  Attribution of {name} in public commits (drop, neutral, keep)"),
-                    "drop",
-                    |s| s.parse::<Policy>(),
-                )?,
+                None => ask_policy(ui, &name)?,
             };
             let mut patterns = vec![];
             if presets::get(&name).is_none() {
@@ -952,11 +964,7 @@ fn gather(
     }
     a.unlisted = match (args.unlisted_agents, fresh) {
         (Some(p), _) => Some(p),
-        (None, true) => Some(ui.parsed(
-            "Attribution of agents nobody listed (drop, neutral, keep)",
-            "drop",
-            |s| s.parse::<Policy>(),
-        )?),
+        (None, true) => Some(ask_policy(ui, "agents nobody listed")?),
         _ => None,
     };
     let default_policy = existing.map(|c| c.attribution.default).unwrap_or_default();
