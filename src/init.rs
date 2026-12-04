@@ -561,32 +561,71 @@ fn gather(
     } else if current.is_some_and(|t| !t.protected.is_empty()) {
         None
     } else {
-        let mut proposed = vec![a.trunk.clone()];
         let release = a
             .release_lines
             .clone()
             .or_else(|| current.and_then(|t| t.release_lines.clone()));
-        match release.as_deref() {
+        let trunk = a.trunk.clone();
+        let release_glob = match release.as_deref() {
             Some(SEMVER_RELEASE_LINES | MAJOR_RELEASE_LINES | CALVER_RELEASE_LINES) => {
-                proposed.push("[0-9]*.x".into())
+                Some("[0-9]*.x".to_string())
             }
-            Some(r) if ui.interactive => eprintln!(
-                "  The release lines ({r}) need a glob below too, so the ruleset protects them"
-            ),
-            _ => {}
+            _ => None,
+        };
+        // Mirroring needs a glob for the release lines; a custom expression has none.
+        let mirror = match (&release, &release_glob) {
+            (None, _) => Some(vec![trunk.clone()]),
+            (Some(_), Some(g)) => Some(vec![trunk.clone(), g.clone()]),
+            (Some(_), None) => None,
+        };
+        let mut options = vec![];
+        if let Some(m) = &mirror {
+            options.push(format!(
+                "Mirror the public mainlines: {} (recommended)",
+                m.iter()
+                    .map(|g| format!("{prefix}{g}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
-        let answer = ui.line(
+        if release.is_some() {
+            options.push(format!("The trunk only: {prefix}{trunk}"));
+        }
+        options.push("Custom: globs of my own".to_string());
+        let choice = ui.choose(
             &format!(
-                "Staging mainlines the branch ruleset protects, as globs under {prefix} \
-                 (comma-separated; every other {prefix} branch is a topic branch)"
+                "Which staging branches does the branch ruleset protect? Only the land and \
+                 sync workflows can move them; every other {prefix} branch is a topic branch \
+                 that contributors push and rewrite:"
             ),
-            &proposed.join(", "),
+            &options,
+            0,
         )?;
-        let globs: Vec<String> = answer
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let custom = choice == options.len() - 1;
+        let globs: Vec<String> = if custom {
+            ui.parsed(
+                &format!("Globs under {prefix}, comma-separated"),
+                &mirror
+                    .clone()
+                    .unwrap_or_else(|| vec![trunk.clone()])
+                    .join(", "),
+                |s| {
+                    let globs: Vec<String> = s
+                        .split(',')
+                        .map(|g| g.trim().to_string())
+                        .filter(|g| !g.is_empty())
+                        .collect();
+                    if globs.is_empty() {
+                        bail!("name at least the trunk")
+                    }
+                    Ok(globs)
+                },
+            )?
+        } else if mirror.is_some() && choice == 0 {
+            mirror.clone().unwrap_or_default()
+        } else {
+            vec![trunk.clone()]
+        };
         (globs != [a.trunk.clone()]).then_some(globs)
     };
     a.upstream_push = args.upstream_push.clone().or_else(|| {
