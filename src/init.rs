@@ -727,22 +727,7 @@ fn gather(
                     bail!("letters, digits, - and _ only")
                 }
             })?;
-            let personal = ui.line(
-                "  Their personal details to keep out of public commits and files: other email \
-                 addresses, names, handles (comma-separated, blank for none)",
-                "",
-            )?;
-            let (aliases, names): (Vec<String>, Vec<String>) = split_list(&personal)
-                .into_iter()
-                .partition(|x| x.contains('@'));
-            for n in names {
-                if !a.private_names.contains(&n) {
-                    a.private_names.push(n);
-                }
-            }
-            let human = a.humans.entry(key).or_default();
-            human.public = public;
-            human.aliases = aliases;
+            a.humans.entry(key).or_default().public = public;
             if !ui.confirm("Add another person?", false)? {
                 break;
             }
@@ -1015,12 +1000,48 @@ fn gather(
             .and_then(check::repo_name);
         let question = match &own {
             Some(own) => format!(
-                "Private names to forbid besides {own:?}, which is automatic (comma-separated)"
+                "Private names, handles and email addresses to keep out of public commits and \
+                 files, besides {own:?}, which is automatic (comma-separated, blank for none)"
             ),
-            None => "Private names to forbid; this repository's own is automatic (comma-separated)"
+            None => "Private names, handles and email addresses to keep out of public commits \
+                     and files; this repository's own name is automatic (comma-separated, blank \
+                     for none)"
                 .into(),
         };
         for n in split_list(&ui.line(&question, "")?) {
+            if n.contains('@') {
+                if a.humans.values().any(|h| {
+                    h.public
+                        .to_lowercase()
+                        .contains(&format!("<{}>", n.to_lowercase()))
+                }) {
+                    eprintln!("  Skipped {n}: it is a public identity's address");
+                    continue;
+                }
+                // An address is a person's: a commit authored with it is refused too.
+                let people: Vec<String> = a.humans.keys().cloned().collect();
+                let owner = match people.len() {
+                    0 => None,
+                    1 => Some(people[0].clone()),
+                    _ => {
+                        let mut options: Vec<String> = a
+                            .humans
+                            .iter()
+                            .map(|(k, h)| format!("{k}: {}", h.public))
+                            .collect();
+                        options.push("Nobody listed here".into());
+                        let i = ui.choose(&format!("  Whose address is {n}?"), &options, 0)?;
+                        people.get(i).cloned()
+                    }
+                };
+                if let Some(owner) = owner {
+                    let h = a.humans.get_mut(&owner).expect("listed above");
+                    if !h.aliases.contains(&n) {
+                        h.aliases.push(n);
+                    }
+                    continue;
+                }
+            }
             if !a.private_names.contains(&n) {
                 a.private_names.push(n);
             }
