@@ -524,8 +524,12 @@ fn gather(
         (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
         (None, Some(_)) => None,
         _ => {
-            // Changes reach the default branch through the trunk, as releases.
-            let default = remote_default_branch(root, &a.upstream).unwrap_or_else(|| "main".into());
+            // Changes reach the release branch through the trunk. The public repository's
+            // default branch is the usual one, unless it is the trunk already (a repository
+            // that defaults to dev): then main.
+            let default = remote_default_branch(root, &a.upstream)
+                .filter(|d| *d != a.trunk)
+                .unwrap_or_else(|| "main".into());
             let proposed = if default == a.trunk {
                 ""
             } else {

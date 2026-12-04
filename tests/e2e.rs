@@ -1052,3 +1052,23 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
             .any(|l| l.starts_with("gh ") && l.contains("PRIVATE KEY"))
     );
 }
+
+#[test]
+fn the_release_branch_is_main_when_the_public_repository_defaults_to_dev() {
+    let w = World::new();
+    w.sh(
+        ".",
+        "git -C seed push -q origin main:dev && git -C widget.git symbolic-ref HEAD refs/heads/dev",
+    )
+    .assert_ok();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes"#),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    assert!(
+        toml.contains("trunk = \"dev\"") && toml.contains("release_pointer = \"main\""),
+        "{toml}"
+    );
+}
