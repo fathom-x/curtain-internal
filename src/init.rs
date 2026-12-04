@@ -1824,8 +1824,8 @@ pub fn run(args: InitArgs) -> Result<()> {
         }
         if committed && trunk_pushed {
             let options = [
-                "Show its plan only, changing nothing (curtain apply --dry-run)".to_string(),
-                "Apply it now: it shows the plan and asks again before changing anything"
+                "Review the plan, changing nothing".to_string(),
+                "Apply it now: it shows the plan first and asks before changing anything"
                     .to_string(),
                 "Skip it for now".to_string(),
             ];

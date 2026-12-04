@@ -23,22 +23,99 @@ type Step = Box<dyn FnOnce() -> Result<()>>;
 
 #[derive(Default)]
 struct Plan {
+    done: Vec<String>,
     changes: Vec<(String, Step)>,
     notes: Vec<String>,
 }
 
 impl Plan {
-    fn ok(&self, what: &str) {
-        println!("ok       {what}");
+    fn ok(&mut self, what: &str) {
+        self.done.push(what.to_string());
     }
     fn change(&mut self, what: String, step: Step) {
-        println!("change   {what}");
         self.changes.push((what, step));
     }
     fn note(&mut self, what: String) {
-        println!("note     {what}");
         self.notes.push(what);
     }
+    /// The plan as Markdown: what changes, what is already right, and notes, each grouped
+    /// by repository.
+    fn print(&self) {
+        let changes: Vec<&str> = self.changes.iter().map(|(w, _)| w.as_str()).collect();
+        let done: Vec<&str> = self.done.iter().map(String::as_str).collect();
+        let notes: Vec<&str> = self.notes.iter().map(String::as_str).collect();
+        for (title, items) in [
+            ("Will change", changes),
+            ("Already set", done),
+            ("Notes", notes),
+        ] {
+            if items.is_empty() {
+                continue;
+            }
+            println!("\n## {title}");
+            let mut current: Option<&str> = None;
+            for item in items {
+                let (repo, what) = match item.split_once(": ") {
+                    Some((r, w)) if r.contains('/') && !r.contains(' ') => (Some(r), w),
+                    _ => (None, item),
+                };
+                if repo != current {
+                    if let Some(r) = repo {
+                        println!("\n### {r}");
+                    } else {
+                        println!();
+                    }
+                    current = repo;
+                }
+                println!("- {what}");
+            }
+        }
+        println!();
+    }
+}
+
+/// A ruleset in a sentence: the branches it covers, then what it does.
+fn describe_ruleset(r: &Value) -> String {
+    let branches: Vec<String> = r
+        .pointer("/conditions/ref_name/include")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|b| match b {
+            "~DEFAULT_BRANCH" => "the default branch".to_string(),
+            b => b.strip_prefix("refs/heads/").unwrap_or(b).to_string(),
+        })
+        .collect();
+    let mut does: Vec<String> = vec![];
+    let kinds: Vec<&str> = r["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["type"].as_str())
+        .collect();
+    if kinds.contains(&"update") {
+        does.push("no direct pushes".into());
+    }
+    if kinds.contains(&"non_fast_forward") {
+        does.push("no force pushes".into());
+    }
+    if kinds.contains(&"deletion") {
+        does.push("no deletion".into());
+    }
+    if kinds.contains(&"pull_request") {
+        does.push("every change needs a pull request with one approval".into());
+    }
+    if kinds.contains(&"required_status_checks") {
+        does.push(format!("the {STATUS_CONTEXT} check must pass"));
+    }
+    let deploy_keys = r["bypass_actors"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|b| b["actor_type"] == "DeployKey"));
+    if deploy_keys {
+        does.push("only the deploy keys can bypass it".into());
+    }
+    format!("protect {}: {}", branches.join(" and "), does.join(", "))
 }
 
 /// `gh api` with a JSON body.
@@ -195,19 +272,16 @@ fn plan_ruleset(plan: &mut Plan, slug: &str, want: Value) -> Result<()> {
         .flatten()
         .find(|r| r["name"] == name.as_str())
         .and_then(|r| r["id"].as_u64());
-    let targets = want
-        .pointer("/conditions/ref_name/include")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let what = describe_ruleset(&want);
     match existing {
         Some(id) => {
             let have = gh_json(&["api", &format!("repos/{slug}/rulesets/{id}")])?;
             if shape(&have) == shape(&want) {
-                plan.ok(&format!("{slug}: ruleset \"{name}\" on {targets}"));
+                plan.ok(&format!("{slug}: {what} (ruleset \"{name}\")"));
             } else {
                 let path = format!("repos/{slug}/rulesets/{id}");
                 plan.change(
-                    format!("{slug}: update ruleset \"{name}\" on {targets}"),
+                    format!("{slug}: {what} (updates the ruleset \"{name}\")"),
                     Box::new(move || gh_send("PUT", &path, &want).map(drop)),
                 );
             }
@@ -215,7 +289,7 @@ fn plan_ruleset(plan: &mut Plan, slug: &str, want: Value) -> Result<()> {
         None => {
             let path = format!("repos/{slug}/rulesets");
             plan.change(
-                format!("{slug}: create ruleset \"{name}\" on {targets}"),
+                format!("{slug}: {what} (a new ruleset \"{name}\")"),
                 Box::new(move || gh_send("POST", &path, &want).map(drop)),
             );
         }
@@ -250,12 +324,12 @@ fn plan_environment(plan: &mut Plan, slug: &str, env: &str, default_branch: &str
     };
     if custom && policies == [default_branch] {
         plan.ok(&format!(
-            "{slug}: environment {env} is limited to {default_branch}"
+            "{slug}: only {default_branch} can use the secrets of the {env} environment"
         ));
         return Ok(());
     }
     let what = format!(
-        "{slug}: {} environment {env}, limited to {default_branch}",
+        "{slug}: {} the {env} environment, so only {default_branch} can use its secrets",
         if current.is_some() { "limit" } else { "create" }
     );
     let default_branch = default_branch.to_string();
@@ -332,7 +406,8 @@ fn plan_deploy_key(
     };
     if has_key && has_secret {
         plan.ok(&format!(
-            "{key_repo}: deploy key \"{title}\", stored as {secret} in {env}"
+            "{key_repo}: a deploy key that can push (\"{title}\"), kept as the secret {secret} \
+             in the {env} environment"
         ));
         return Ok(());
     }
@@ -345,8 +420,8 @@ fn plan_deploy_key(
     );
     plan.change(
         format!(
-            "{key_repo}: new deploy key \"{title}\" with write access, stored as {secret} in \
-             {private_repo}'s {env}{}",
+            "{key_repo}: make a deploy key that can push (\"{title}\") and keep it as the \
+             secret {secret} in {private_repo}'s {env} environment{}",
             if old.is_empty() {
                 ""
             } else {
@@ -527,12 +602,13 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
             let pinfo = gh_json(&["api", &format!("repos/{public}")])?;
             let current = pinfo["default_branch"].as_str().unwrap_or_default();
             if current == tree.trunk {
-                plan.ok(&format!("{public}: default branch {}", tree.trunk));
+                plan.ok(&format!("{public}: {} is the default branch", tree.trunk));
             } else if gh(&["api", &format!("repos/{public}/branches/{}", tree.trunk)]).is_ok() {
                 let (path, trunk) = (format!("repos/{public}"), tree.trunk.clone());
                 plan.change(
                     format!(
-                        "{public}: default branch {current} -> {} (pull requests target the trunk)",
+                        "{public}: make {} the default branch instead of {current}, so pull \
+                         requests target it",
                         tree.trunk
                     ),
                     Box::new(move || {
@@ -566,11 +642,11 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
     ])
     .is_ok_and(|v| v == "true");
     if publishing {
-        plan.ok("publishing is on (CURTAIN_PUBLISH)");
+        plan.ok("publishing to the public repository is on (CURTAIN_PUBLISH)");
     } else if opts.publish {
         let private = private.clone();
         plan.change(
-            "turn publishing on (CURTAIN_PUBLISH = true)".into(),
+            "turn publishing to the public repository on (CURTAIN_PUBLISH = true)".into(),
             Box::new(move || {
                 gh(&[
                     "variable",
@@ -589,17 +665,20 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
     }
 
     let n = plan.changes.len();
+    plan.print();
     if n == 0 {
         println!("curtain apply: nothing to change");
     } else if opts.dry_run {
-        println!("curtain apply: {n} change(s) planned, none made (--dry-run)");
+        println!(
+            "Nothing was changed: this is only the plan. `curtain apply` makes these {n} change(s)."
+        );
         return Ok(());
     } else if !opts.yes && !confirm(n)? {
         bail!("nothing was changed");
     } else {
         for (what, step) in plan.changes {
             step().with_context(|| format!("failed: {what}"))?;
-            println!("done     {what}");
+            println!("done: {what}");
         }
     }
 

@@ -1033,17 +1033,17 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
     // The plan, and nothing written.
     w.sh("priv", &format!("{env}; curtain apply --dry-run"))
         .assert_ok()
-        .has("create ruleset \"curtain staging (public)\" on [\"refs/heads/public/dev\",\"refs/heads/public/[0-9]*.x\"]")
-        .has("create ruleset \"curtain release (public)\" on [\"refs/heads/main\"]")
-        .has("default branch main -> dev")
-        .has("none made (--dry-run)");
+        .has("## Will change\n\n### acme/widget-internal\n- protect public/dev and public/[0-9]*.x: no direct pushes, no force pushes, no deletion, the curtain-gate check must pass, only the deploy keys can bypass it (a new ruleset \"curtain staging (public)\")")
+        .has("- protect main: no direct pushes, no force pushes, no deletion, only the deploy keys can bypass it (a new ruleset \"curtain release (public)\")")
+        .has("make dev the default branch instead of main")
+        .has("Nothing was changed: this is only the plan.");
     assert!(!w.read("gh.log").contains("-X POST"));
     // Without a terminal it wants --yes.
     w.sh("priv", &format!("{env}; curtain apply </dev/null"))
         .assert_fails("pass --yes");
     w.sh("priv", &format!("{env}; curtain apply --yes --publish"))
         .assert_ok()
-        .has("done     acme/widget: new deploy key \"curtain publish\"")
+        .has("done: acme/widget: make a deploy key that can push (\"curtain publish\")")
         .has(
             "rulesets on a private repository are enforced only on GitHub Pro, Team or Enterprise",
         );
