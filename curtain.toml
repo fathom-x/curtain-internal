@@ -1,0 +1,59 @@
+# Curtain: what is private, what is public, and who may appear in public history.
+# This file lives in the private repository and is never published. Everything curtain
+# writes (the agent files, the workflows, the hooks) is generated from it.
+#   curtain init     change these answers through the wizard
+#   curtain agents   regenerate the agent files after an edit by hand
+version = 1
+
+# The curtain release this project runs. Hooks, CI and agent sessions refuse any other,
+# and .curtain/install.sh downloads it and checks the SHA-256 recorded here.
+# `curtain pin` updates both.
+[curtain]
+version = "0.1.0"
+
+# A public tree: a submodule whose history is staged here, under staging_prefix, and
+# published to upstream by the sync workflow.
+[tree.public]
+path = "public"
+staging_prefix = "public/"
+upstream = "git@github.com:fathom-x/curtain.git"
+upstream_push = "git@github.com:fathom-x/curtain.git"
+trunk = "dev"
+release_lines = '[0-9]+\.[0-9]+\.x'
+release_pointer = "main"
+protected = ["dev", "[0-9]*.x"]
+
+# Who may appear in public history, and how. A human commits under `public`;
+# CURTAIN_IDENTITY picks one per clone. An agent is recognised by a built-in preset
+# or its own patterns, and its attribution is dropped, made neutral, or kept.
+[contributors.asher]
+kind = "human"
+public = "Asher Pembroke <asher@fathomx.com>"
+signing_keys = ["pgp:05E062DD0599076939A0A66A445BA5725BC13D7D"]
+
+[contributors.claude]
+kind = "agent"
+attribution = "drop"
+
+# default: for an agent entry that sets no policy. unlisted_agents: the built-in
+# presets still catch agents nobody listed. neutral_trailer: the one line the
+# neutral policy leaves, at an address the project owns.
+[attribution]
+default = "drop"
+unlisted_agents = "drop"
+
+# What `curtain check` refuses in a public commit. Patterns use Rust regex syntax
+# (no lookaround). The private repository's own name is always a private name.
+[rules]
+committer_matches_author = true
+dates_match = true
+tracker_refs = "forbid"
+private_names = []
+forbid_patterns = []
+forbid_paths = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".claude/**", ".cursor/**", ".github/copilot-instructions.md", "curtain.toml", ".curtain/**"]
+warn_paths = []
+
+# Which public commits must carry a listed person's signature:
+# none | releases | landed | all. `curtain verify <ref>` checks a release commit.
+[signing]
+require = "releases"
