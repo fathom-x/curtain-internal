@@ -587,6 +587,10 @@ fn setup_needs_an_identity_and_installs_hooks_in_a_fresh_clone() {
 fn sync_publishes_mirrors_and_moves_the_pointer() {
     let w = World::linked("");
     w.sh("priv", "curtain sync plan").assert_ok().has("same");
+    // Alone and without a terminal, sync only shows the plan.
+    w.sh("priv", "curtain sync </dev/null")
+        .assert_ok()
+        .has("same");
     // A reviewed change lands on the staging trunk (what the land workflow does).
     w.topic("feature", "f.txt", "feature", "Add the feature")
         .assert_ok();
