@@ -77,6 +77,15 @@ pub fn checkout(repo: &Repo, tree: &Tree) -> Result<()> {
             git::git(&dir, ["config", "remote.origin.tagOpt", "--no-tags"])?;
             git::git(&dir, ["fetch", "--quiet", "--prune", "origin"])
                 .context("could not fetch the staging branches")?;
+            if let Some(other) = staged_elsewhere(&dir, tree) {
+                eprintln!(
+                    "curtain setup: the private repository has no {prefix}{trunk} but has \
+                     {other}{trunk}. Either set staging_prefix = \"{other}\" under [tree] in \
+                     curtain.toml, or rename the staging branches to {prefix}* (see \
+                     \"Renaming the staging branches\" in curtain's README)",
+                    trunk = tree.trunk
+                );
+            }
         }
         None => eprintln!(
             "curtain setup: this repository has no origin remote yet, so {} has no staging \
@@ -106,6 +115,30 @@ pub fn checkout(repo: &Repo, tree: &Tree) -> Result<()> {
         let _ = git::git(&repo.root, ["submodule", "absorbgitdirs", "--", &tree.path]);
     }
     Ok(())
+}
+
+/// Another prefix the staging trunk sits under on origin, when it is not under the
+/// configured one: a project from before the default became `internal/`, whose
+/// `curtain.toml` never named its prefix.
+fn staged_elsewhere(dir: &Path, tree: &Tree) -> Option<String> {
+    let prefix = tree.prefix();
+    let suffix = format!("/{}", tree.trunk);
+    let heads = git::try_git(dir, ["ls-remote", "--heads", "origin"])?;
+    let names: Vec<&str> = heads
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1)?.strip_prefix("refs/heads/"))
+        .collect();
+    if names
+        .iter()
+        .any(|n| *n == format!("{prefix}{}", tree.trunk))
+    {
+        return None;
+    }
+    names
+        .iter()
+        .filter_map(|n| n.strip_suffix(&suffix))
+        .find(|p| !p.is_empty() && !p.contains('/'))
+        .map(|p| format!("{p}/"))
 }
 
 pub fn hooks_dir(dir: &Path) -> Result<PathBuf> {

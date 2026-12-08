@@ -14,6 +14,10 @@ pub const GITHUB_COMMITTER: &str = "GitHub <noreply@github.com>";
 /// A topic branch name no mainline pattern should match.
 pub const TOPIC_PROBE: &str = "fix-a-typo";
 
+/// The staging prefix when `staging_prefix` is absent. The staging branches are this
+/// repository's own and private, so they say so; the public tree's folder keeps its name.
+pub const DEFAULT_STAGING_PREFIX: &str = "internal/";
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub version: u32,
@@ -74,7 +78,7 @@ impl Tree {
     pub fn prefix(&self) -> String {
         self.staging_prefix
             .clone()
-            .unwrap_or_else(|| format!("{}/", self.path))
+            .unwrap_or_else(|| DEFAULT_STAGING_PREFIX.to_string())
     }
 
     fn release_re(&self) -> Option<Regex> {
@@ -609,7 +613,7 @@ public = "Ada Lovelace <ada@acme.example>"
     fn parses_and_applies_defaults() {
         let c = Config::parse(BASE).unwrap();
         let t = &c.tree["public"];
-        assert_eq!(t.prefix(), "public/");
+        assert_eq!(t.prefix(), "internal/");
         assert_eq!(t.trunk, "main");
         assert!(t.is_mainline("main") && t.is_mainline("1.2.x") && !t.is_mainline("1.2.xy"));
         assert_eq!(c.signing.require, Require::None);
@@ -617,11 +621,22 @@ public = "Ada Lovelace <ada@acme.example>"
     }
 
     #[test]
+    fn an_explicit_staging_prefix_still_wins() {
+        let old = BASE.replace(
+            "path = \"public\"",
+            "path = \"public\"\nstaging_prefix = \"public/\"",
+        );
+        let t = &Config::parse(&old).unwrap().tree["public"];
+        assert_eq!(t.prefix(), "public/");
+        assert_eq!(t.ruleset_targets(), ["refs/heads/public/main"]);
+    }
+
+    #[test]
     fn the_ruleset_protects_the_mainlines_and_leaves_topic_branches_open() {
         let c = Config::parse(BASE).unwrap();
         assert_eq!(
             c.tree["public"].ruleset_targets(),
-            ["refs/heads/public/main"]
+            ["refs/heads/internal/main"]
         );
         let listed = BASE.replace(
             "release_lines =",
@@ -629,7 +644,7 @@ public = "Ada Lovelace <ada@acme.example>"
         );
         assert_eq!(
             Config::parse(&listed).unwrap().tree["public"].ruleset_targets(),
-            ["refs/heads/public/main", "refs/heads/public/[0-9]*.x"]
+            ["refs/heads/internal/main", "refs/heads/internal/[0-9]*.x"]
         );
         let everything = BASE.replace("release_lines =", "protected = [\"*\"]\nrelease_lines =");
         let e = Config::parse(&everything).unwrap_err().to_string();

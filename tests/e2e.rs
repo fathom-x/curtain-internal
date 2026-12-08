@@ -51,7 +51,7 @@ impl World {
             &format!(
                 r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --yes {extra} &&
                    git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
-                   git -C public push -q origin public/main"#
+                   git -C public push -q origin internal/main"#
             ),
         )
         .assert_ok();
@@ -172,14 +172,14 @@ fn init_links_a_private_repository_and_is_safe_to_rerun() {
     // The tree is on the staging trunk, at the public trunk's head, with a fetch-only upstream.
     w.sh(
         "priv/public",
-        r#"test "$(git symbolic-ref --short HEAD)" = public/main
+        r#"test "$(git symbolic-ref --short HEAD)" = internal/main
            test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)"
            git remote get-url --push upstream | grep -q '^disabled://'
            test "$(git config user.email)" = ada@acme.example"#,
     )
     .assert_ok();
     // Nothing was committed or pushed.
-    w.sh("priv", r#"test "$(git rev-list --count HEAD)" = 1 && test -z "$(git ls-remote origin 'refs/heads/public/*')""#)
+    w.sh("priv", r#"test "$(git rev-list --count HEAD)" = 1 && test -z "$(git ls-remote origin 'refs/heads/internal/*')""#)
         .assert_ok();
     // A second run changes nothing; a third adds an agent and keeps a comment written by hand.
     let before = w.read("priv/curtain.toml");
@@ -210,8 +210,8 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
         ),
     )
     .assert_ok()
-    .has("refs/heads/public/main, refs/heads/public/[0-9]*.x")
-    .has("Leave the rest of public/* out of it");
+    .has("refs/heads/internal/main, refs/heads/internal/[0-9]*.x")
+    .has("Leave the rest of internal/* out of it");
     assert!(
         w.read("priv/curtain.toml")
             .contains(r#"protected = ["main", "[0-9]*.x"]"#)
@@ -236,7 +236,7 @@ fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
         &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --release-lines '' --human "{ADA}" --yes"#),
     )
     .assert_ok()
-    .has("targeting the staging mainlines (refs/heads/public/main) that");
+    .has("targeting the staging mainlines (refs/heads/internal/main) that");
     assert!(!w.read("priv/curtain.toml").contains("protected"));
     // A pattern that would lock topic branches is refused.
     let w = World::new();
@@ -373,7 +373,7 @@ Body.""#,
     w.sh(
         "priv/public",
         &format!(
-            r#"git checkout -q public/main && curtain start second && echo two > b.txt && git add b.txt &&
+            r#"git checkout -q internal/main && curtain start second && echo two > b.txt && git add b.txt &&
                git -c core.hooksPath=/dev/null commit -q -m "Second" -m "{TRAILERS}" &&
                git format-patch -q -1 -o "$ROOT/patches" && git reset -q --hard HEAD^ &&
                git am -q "$ROOT"/patches/*.patch && ! git log -1 --format=%B | grep -qi claude"#
@@ -441,16 +441,16 @@ fn pushes_go_to_staging_branches_only() {
     .assert_fails("refused. Push to origin");
     w.sh("priv/public", "git push origin HEAD:refs/heads/stray")
         .assert_fails("not a staging branch");
-    w.sh("priv/public", "git push -q origin public/fix")
+    w.sh("priv/public", "git push -q origin internal/fix")
         .assert_ok();
     w.sh(
         "priv",
-        "git ls-remote origin refs/heads/public/fix | grep -q public/fix",
+        "git ls-remote origin refs/heads/internal/fix | grep -q internal/fix",
     )
     .assert_ok();
     w.sh(
         "seed",
-        "git fetch -q origin && test -z \"$(git ls-remote origin refs/heads/public/fix)\"",
+        "git fetch -q origin && test -z \"$(git ls-remote origin refs/heads/internal/fix)\"",
     )
     .assert_ok();
 }
@@ -469,13 +469,13 @@ fn check_finds_what_must_not_be_published() {
     w.sh("priv/public", "curtain check")
         .assert_fails("notes.txt:1: private name")
         .has("1 error(s)");
-    w.sh("priv/public", "git push origin public/leaky")
+    w.sh("priv/public", "git push origin internal/leaky")
         .assert_fails("pre-push: refused");
     w.sh("priv/public", "curtain check --report").assert_ok();
     // Rule 4: the same in a message; a public tracker reference is fine.
     w.sh(
         "priv/public",
-        r#"git checkout -q public/main && curtain start msg && echo ok > ok.txt && git add ok.txt &&
+        r#"git checkout -q internal/main && curtain start msg && echo ok > ok.txt && git add ok.txt &&
            git commit -qm "Fix the thing (#407)" -m "As in acme/widget#3." && ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
     )
     .assert_ok()
@@ -485,7 +485,7 @@ fn check_finds_what_must_not_be_published() {
     w.sh(
         "priv",
         r#"sed -i 's/^warn_paths = \[\]/warn_paths = ["docs\/**"]/' curtain.toml
-           cd public && git checkout -q public/main && curtain start paths && mkdir docs && echo plan > docs/plan.md &&
+           cd public && git checkout -q internal/main && curtain start paths && mkdir docs && echo plan > docs/plan.md &&
            echo rules > CLAUDE.md && git add -f . && git commit -qm "Add docs" && ! curtain check > "$ROOT/out" 2>&1; cat "$ROOT/out""#,
     )
     .assert_ok()
@@ -495,7 +495,7 @@ fn check_finds_what_must_not_be_published() {
     // Rules 1 to 3: an agent author, a private address, a foreign committer, a moved date.
     w.sh(
         "priv/public",
-        r#"git checkout -q public/main && curtain start who
+        r#"git checkout -q internal/main && curtain start who
            echo 1 > 1 && git add 1 && git commit -qm One --author "Claude <noreply@anthropic.com>"
            echo 2 > 2 && git add 2 && git commit -qm Two --author "Ada Lovelace <ada@home.example>"
            echo 3 > 3 && git add 3 && GIT_COMMITTER_NAME=Bob GIT_COMMITTER_EMAIL=bob@x.example git commit -qm Three
@@ -523,8 +523,32 @@ fn start_refuses_a_branch_named_after_its_writer() {
         .assert_fails("names \"ada\"");
     w.sh("priv/public", "curtain start main")
         .assert_fails("mainline");
-    w.sh("priv", "curtain start fix-parser && test \"$(git -C public symbolic-ref --short HEAD)\" = public/fix-parser")
+    w.sh("priv", "curtain start fix-parser && test \"$(git -C public symbolic-ref --short HEAD)\" = internal/fix-parser")
         .assert_ok();
+}
+
+#[test]
+fn an_earlier_public_prefix_is_kept_and_named_when_it_goes_missing() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --agent claude=drop --staging-prefix public/ --yes &&
+               grep -q 'staging_prefix = "public/"' curtain.toml &&
+               git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
+               git -C public push -q origin public/main &&
+               curtain start fix && test "$(git -C public symbolic-ref --short HEAD)" = public/fix"#
+        ),
+    )
+    .assert_ok();
+    // A curtain.toml that never named its prefix now means internal/.
+    w.sh(
+        "priv",
+        r#"sed -i.bak '/^staging_prefix/d' curtain.toml && rm curtain.toml.bak && curtain setup"#,
+    )
+    .assert_ok()
+    .has("has no internal/main but has public/main")
+    .has("staging_prefix = \"public/\"");
 }
 
 #[test]
@@ -550,7 +574,7 @@ fn setup_needs_an_identity_and_installs_hooks_in_a_fresh_clone() {
         r#"test "$(git config user.email)" = grace@acme.example
            test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)"
            test -f AGENTS.md && test -z "$(git status --porcelain)"
-           test "$(git config remote.origin.fetch)" = '+refs/heads/public/*:refs/remotes/origin/public/*'"#,
+           test "$(git config remote.origin.fetch)" = '+refs/heads/internal/*:refs/remotes/origin/internal/*'"#,
     )
     .assert_ok();
     w.sh("second", "curtain setup && curtain status --offline")
@@ -566,7 +590,7 @@ fn sync_publishes_mirrors_and_moves_the_pointer() {
     // A reviewed change lands on the staging trunk (what the land workflow does).
     w.topic("feature", "f.txt", "feature", "Add the feature")
         .assert_ok();
-    w.sh("priv/public", "git push -q origin public/feature && git push -q --no-verify origin public/feature:public/main")
+    w.sh("priv/public", "git push -q origin internal/feature && git push -q --no-verify origin internal/feature:internal/main")
         .assert_ok();
     w.sh(
         "priv",
@@ -587,11 +611,11 @@ fn sync_publishes_mirrors_and_moves_the_pointer() {
     .assert_ok();
     w.sh("priv", "curtain sync mirror --pointer")
         .assert_ok()
-        .has("mirrored: public/main")
+        .has("mirrored: internal/main")
         .has("pointer: public");
     w.sh(
         "priv",
-        r#"test "$(git ls-remote origin refs/heads/public/main | cut -f1)" = "$(git -C "$ROOT/seed" rev-parse HEAD)"
+        r#"test "$(git ls-remote origin refs/heads/internal/main | cut -f1)" = "$(git -C "$ROOT/seed" rev-parse HEAD)"
            test "$(git ls-tree HEAD public | awk '{print $3}')" = "$(git -C "$ROOT/seed" rev-parse HEAD)"
            git log -1 --format=%s | grep -q 'pointer to'
            test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)""#,
@@ -601,8 +625,8 @@ fn sync_publishes_mirrors_and_moves_the_pointer() {
     // A commit that went around review is caught again before the push.
     w.sh(
         "priv/public",
-        r#"git checkout -q --detach origin/public/main && echo "see #99" > leak.txt && git add leak.txt && git commit -qm Leak &&
-           git push -q --no-verify origin HEAD:public/main"#,
+        r#"git checkout -q --detach origin/internal/main && echo "see #99" > leak.txt && git add leak.txt && git commit -qm Leak &&
+           git push -q --no-verify origin HEAD:internal/main"#,
     )
     .assert_ok();
     w.sh("priv", "curtain sync publish")
@@ -626,7 +650,7 @@ fn a_hand_moved_pointer_must_name_a_landed_commit() {
     let w = World::linked("");
     w.topic("feature", "f.txt", "feature", "Add the feature")
         .assert_ok();
-    w.sh("priv/public", "git push -q origin public/feature")
+    w.sh("priv/public", "git push -q origin internal/feature")
         .assert_ok();
     w.sh(
         "priv",
@@ -635,7 +659,7 @@ fn a_hand_moved_pointer_must_name_a_landed_commit() {
     .assert_fails("not on a staging trunk");
     w.sh(
         "priv/public",
-        "git push -q --no-verify origin public/feature:public/main && git fetch -q origin",
+        "git push -q --no-verify origin internal/feature:internal/main && git fetch -q origin",
     )
     .assert_ok();
     w.sh("priv", "curtain check --pointer HEAD^")
@@ -680,7 +704,7 @@ fn signed_world_with(branches: &str, trunk: &str) -> Option<(World, String)> {
         &format!(
             r#"curtain init --public "$ROOT/widget.git" {branches} --human "{ADA}" --agent claude=drop --signing-key ada=pgp:{fpr} --sign-releases yes --yes &&
                git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
-               git -C public push -q origin public/{trunk}"#
+               git -C public push -q origin internal/{trunk}"#
         ),
     )
     .assert_ok();
@@ -813,7 +837,7 @@ fn ssh_keys_work_like_pgp_keys() {
                git config --global gpg.format ssh && git config --global user.signingkey "$ROOT/id_ada.pub"
                curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes &&
                git add -A && git commit -qm "Link the public tree" && git push -q origin main &&
-               git -C public push -q origin public/main"#
+               git -C public push -q origin internal/main"#
         ),
     )
     .assert_ok();
@@ -902,11 +926,11 @@ fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     .has("starts with an empty first commit");
     w.sh(
         "priv",
-        r#"test "$(git -C public symbolic-ref --short HEAD)" = public/dev
+        r#"test "$(git -C public symbolic-ref --short HEAD)" = internal/dev
            test "$(git -C public log --format='%an <%ae> %s')" = "Ada Lovelace <ada@acme.example> Initial commit"
-           git add -A && git commit -qm Link && git push -q origin main && git -C public push -q origin public/dev
+           git add -A && git commit -qm Link && git push -q origin main && git -C public push -q origin internal/dev
            cd public && curtain start first && echo hi > README.md && git add . && git commit -qm "Add the README" &&
-           curtain check && git push -q origin public/first && git push -q --no-verify origin public/first:public/dev
+           curtain check && git push -q origin internal/first && git push -q --no-verify origin internal/first:internal/dev
            cd .. && curtain sync publish && test "$(git ls-remote "$ROOT/empty.git" refs/heads/dev | cut -f1)" = "$(git -C public rev-parse HEAD)""#,
     )
     .assert_ok()
@@ -928,7 +952,7 @@ fn init_stages_on_a_dev_trunk_that_feeds_the_release_branch() {
     // The new trunk starts at the public release branch.
     w.sh(
         "priv/public",
-        r#"test "$(git symbolic-ref --short HEAD)" = public/dev
+        r#"test "$(git symbolic-ref --short HEAD)" = internal/dev
            test "$(git rev-parse HEAD)" = "$(git rev-parse upstream/main)""#,
     )
     .assert_ok();
@@ -948,12 +972,12 @@ fn release_moves_main_to_a_signed_published_commit_of_dev() {
     let Some((w, _)) = signed_world_with("--trunk dev --release-pointer main", "dev") else {
         return;
     };
-    // A signed change lands on public/dev and is published to dev.
+    // A signed change lands on internal/dev and is published to dev.
     w.topic("feature", "f.txt", "1", "Add a feature")
         .assert_ok();
     w.sh(
         "priv/public",
-        r#"resign -S && git push -q --no-verify origin HEAD:public/dev && git tag -s -m v1.0 v1.0
+        r#"resign -S && git push -q --no-verify origin HEAD:internal/dev && git tag -s -m v1.0 v1.0
            cd .. && curtain sync publish"#,
     )
     .assert_ok()
@@ -1033,7 +1057,7 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
     // The plan, and nothing written.
     w.sh("priv", &format!("{env}; curtain apply --dry-run"))
         .assert_ok()
-        .has("## Will change\n\n### acme/widget-internal\n- protect public/dev and public/[0-9]*.x: no direct pushes, no force pushes, no deletion, the curtain-gate check must pass, only the deploy keys can bypass it (a new ruleset \"curtain staging (public)\")")
+        .has("## Will change\n\n### acme/widget-internal\n- protect internal/dev and internal/[0-9]*.x: no direct pushes, no force pushes, no deletion, the curtain-gate check must pass, only the deploy keys can bypass it (a new ruleset \"curtain staging (public)\")")
         .has("- protect main: no direct pushes, no force pushes, no deletion, only the deploy keys can bypass it (a new ruleset \"curtain release (public)\")")
         .has("make dev the default branch instead of main")
         .has("Nothing was changed: this is only the plan.");
