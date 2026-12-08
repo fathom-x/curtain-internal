@@ -70,6 +70,11 @@ if [ -n "${GITHUB_PATH:-}" ]; then dirname "$bin" >> "$GITHUB_PATH"; fi
 [ $# -eq 0 ] || exec "$bin" "$@"
 "#;
 
+/// The secret every install step passes to `.curtain/install.sh` as GH_TOKEN: a token that can
+/// read the curtain repository, needed while that repository is private. Unset, `gh` has no
+/// login and the installer downloads from the plain release URL.
+pub const TOKEN_SECRET: &str = "CURTAIN_TOKEN";
+
 /// (path, contents) of each generated workflow.
 pub fn workflows(config: &Config) -> Vec<(String, String)> {
     let prefixes: Vec<String> = config
@@ -109,8 +114,10 @@ const GATE: &str = r#"name: Curtain gate
 #   - nothing from the pull request is checked out, built or executed: the checkout, the
 #     installer and curtain.toml all come from the default branch, and curtain only reads the
 #     pull request's commits as data;
-#   - the job names no secret and no environment, so no deploy key can reach it (the keys
-#     live in environments only the default branch can use);
+#   - the job uses no environment, so no deploy key can reach it (the keys live in
+#     environments only the default branch can use); the one secret it names is
+#     CURTAIN_TOKEN, given only to the install step, which can at most read the curtain
+#     repository;
 #   - its token can read the repository and write a commit status, nothing else.
 #
 # Keep it that way: never add a step here that runs a file from the pull request.
@@ -154,6 +161,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Check what the pull request adds
         run: curtain ci gate --pr "$PR"
@@ -211,6 +220,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Load the staging key
         env:
@@ -292,6 +303,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Load the staging key
         env:
@@ -332,6 +345,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Load the deploy key
         env:
@@ -400,6 +415,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Load the deploy key
         env:
@@ -437,8 +454,8 @@ const PR_CHECK: &str = r#"name: Curtain PR check
 # warnings (a private name or a flagged file in the diff). Once merged publicly, the commits
 # come back here unchanged through the sync workflow's mirror.
 #
-# It only reads the public repository and needs no secret. It builds and runs nothing from
-# the pull request.
+# It only reads the public repository and needs no secret but CURTAIN_TOKEN, for the install
+# step. It builds and runs nothing from the pull request.
 
 on:
   workflow_dispatch:
@@ -469,6 +486,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Fetch the pull request and check it
         run: |
@@ -491,6 +510,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(code.contains("pull_request_target"));
+        // The read token for the installer is the only secret, and only the install step names it.
+        let token = format!("secrets.{TOKEN_SECRET}");
+        assert_eq!(code.matches(&token).count(), 1);
+        let code = code.replace(&token, "");
         for banned in [
             "secrets.",
             "environment:",
@@ -505,13 +528,31 @@ mod tests {
         }
         assert!(code.contains("ref: ${{ github.event.repository.default_branch }}"));
         // The keys are only ever named in jobs bound to an environment.
-        for wf in [LAND, SYNC] {
+        for wf in [LAND, SYNC, RELEASE] {
             for job in wf.split("\n  runs-on:").skip(1) {
-                if job.contains("secrets.") {
+                if job.replace(&token, "").contains("secrets.") {
                     assert!(job.contains("environment: curtain-"));
                 }
             }
         }
-        assert!(!PR_CHECK.contains("secrets."));
+        assert!(!PR_CHECK.replace(&token, "").contains("secrets."));
+    }
+
+    /// Every install step can read a private curtain repository's releases, and nothing
+    /// else in the workflows gets that token.
+    #[test]
+    fn every_install_step_gets_the_read_token() {
+        let step = format!(
+            "run: sh .curtain/install.sh\n        env:\n          GH_TOKEN: ${{{{ secrets.{TOKEN_SECRET} }}}}\n"
+        );
+        for wf in [GATE, LAND, SYNC, RELEASE, PR_CHECK] {
+            let installs = wf.matches("run: sh .curtain/install.sh").count();
+            assert!(installs > 0);
+            assert_eq!(wf.matches(&step).count(), installs);
+            assert_eq!(
+                wf.matches(&format!("secrets.{TOKEN_SECRET}")).count(),
+                installs
+            );
+        }
     }
 }

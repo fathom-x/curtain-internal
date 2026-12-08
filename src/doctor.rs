@@ -1,7 +1,7 @@
 //! `curtain doctor`: the settings Curtain cannot write as files. It reads them through the
 //! GitHub CLI and prints the fix for each gap.
 use crate::ci::{self, STATUS_CONTEXT, gh, gh_json};
-use crate::config::{self, Repo, Require};
+use crate::config::{self, Repo, Require, SOURCE_REPO};
 use crate::{generated, init, setup};
 use anyhow::Result;
 use serde_json::Value;
@@ -308,6 +308,28 @@ pub fn run(repo: &Repo) -> Result<()> {
             "publishing is off: nothing that lands is pushed to the public repository",
             &format!("gh variable set CURTAIN_PUBLISH --body true --repo {slug}"),
         ),
+    }
+    let token = generated::TOKEN_SECRET;
+    match gh(&[
+        "api",
+        &format!("repos/{slug}/actions/secrets/{token}"),
+        "--jq",
+        ".name",
+    ]) {
+        Ok(_) => f.ok(&format!(
+            "{token} is stored for the workflows' install steps"
+        )),
+        Err(e) if e.to_string().contains("404") => f.gap(
+            &format!(
+                "no {token} secret: while {SOURCE_REPO} is private, the workflows cannot \
+                 download curtain"
+            ),
+            &format!(
+                "a fine-grained token with read-only Contents on {SOURCE_REPO} only; \
+                 gh secret set {token} --repo {slug} (not needed once that repository is public)"
+            ),
+        ),
+        Err(e) => f.unknown(&format!("the {token} secret"), &e.to_string()),
     }
     match gh(&["api", &format!("repos/{slug}/environments/curtain-staging/secrets/CURTAIN_STAGING_KEY"), "--jq", ".name"]) {
         Ok(_) => f.ok("the staging key is stored in the curtain-staging environment"),

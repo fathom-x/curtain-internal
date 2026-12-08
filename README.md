@@ -74,9 +74,11 @@ install -m 755 "curtain-$target" ~/.local/bin/curtain
 ```
 
 Then run `curtain init` inside the repository to link, or `curtain setup` in a fresh clone of
-one that is already linked. A workflow in another repository that runs `.curtain/install.sh`
-needs a token that can read this repository, as a secret passed to that step as `GH_TOKEN`:
-its own `GITHUB_TOKEN` cannot read here.
+one that is already linked. The generated workflows pass the repository secret `CURTAIN_TOKEN`
+to their install step as `GH_TOKEN`: while this repository is private, store there a
+fine-grained token with read-only Contents on `fathom-x/curtain` only
+(`gh secret set CURTAIN_TOKEN --repo <owner>/<private repo>`). A workflow's own `GITHUB_TOKEN`
+cannot read here. `curtain doctor` reports a missing one.
 
 A maintainer cuts a release by pushing a tag `v<version>` that matches `Cargo.toml`; the
 `Release binaries` workflow builds and publishes it. Dispatching that workflow by hand builds
