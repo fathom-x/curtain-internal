@@ -48,6 +48,9 @@ pub struct AgentFiles {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Tool {
     pub version: Option<String>,
+    /// The GitHub repository (`owner/name`) whose releases carry the binaries. Absent means
+    /// curtain's own repository; a public mirror of it needs no login to download from.
+    pub releases: Option<String>,
     /// SHA-256 of the release binary, by target triple.
     #[serde(default)]
     pub sha256: BTreeMap<String, String>,
@@ -588,9 +591,24 @@ impl Repo {
     }
 }
 
-/// SOURCE_REPO as `gh --repo` takes it: `github.com/<owner>/<name>`.
-pub fn source_repo_for_gh() -> &'static str {
-    SOURCE_REPO.trim_start_matches("https://")
+/// The repository (`owner/name` on GitHub) releases come from when `[curtain] releases` is unset.
+pub fn default_releases() -> &'static str {
+    SOURCE_REPO.trim_start_matches("https://github.com/")
+}
+
+impl Tool {
+    /// The repository (`owner/name` on GitHub) whose releases carry the binaries.
+    pub fn releases_repo(&self) -> &str {
+        self.releases
+            .as_deref()
+            .map(|r| {
+                r.trim()
+                    .trim_start_matches("https://github.com/")
+                    .trim_end_matches('/')
+            })
+            .filter(|r| !r.is_empty())
+            .unwrap_or(default_releases())
+    }
 }
 
 pub fn install_hint(version: &str) -> String {

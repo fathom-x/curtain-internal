@@ -1,7 +1,7 @@
 //! `curtain doctor`: the settings Curtain cannot write as files. It reads them through the
 //! GitHub CLI and prints the fix for each gap.
 use crate::ci::{self, STATUS_CONTEXT, gh, gh_json};
-use crate::config::{self, Repo, Require, SOURCE_REPO};
+use crate::config::{self, Repo, Require};
 use crate::{generated, init, setup};
 use anyhow::Result;
 use serde_json::Value;
@@ -310,6 +310,9 @@ pub fn run(repo: &Repo) -> Result<()> {
         ),
     }
     let token = generated::TOKEN_SECRET;
+    let releases = c.curtain.releases_repo();
+    let releases_public = gh(&["api", &format!("repos/{releases}"), "--jq", ".private"])
+        .is_ok_and(|v| v.trim() == "false");
     match gh(&[
         "api",
         &format!("repos/{slug}/actions/secrets/{token}"),
@@ -319,14 +322,19 @@ pub fn run(repo: &Repo) -> Result<()> {
         Ok(_) => f.ok(&format!(
             "{token} is stored for the workflows' install steps"
         )),
+        Err(_) if releases_public => f.ok(&format!(
+            "curtain releases come from {releases}, which is public: the workflows need no {token}"
+        )),
         Err(e) if e.to_string().contains("404") => f.gap(
             &format!(
-                "no {token} secret: while {SOURCE_REPO} is private, the workflows cannot \
-                 download curtain"
+                "no {token} secret, and the workflows cannot download curtain from {releases} \
+                 while it is private"
             ),
             &format!(
-                "a fine-grained token with read-only Contents on {SOURCE_REPO} only; \
-                 gh secret set {token} --repo {slug} (not needed once that repository is public)"
+                "set [curtain] releases in {} to a public repository that publishes the same \
+                 releases, or store a fine-grained token with read-only Contents on {releases} \
+                 only: gh secret set {token} --repo {slug}",
+                config::FILE
             ),
         ),
         Err(e) => f.unknown(&format!("the {token} secret"), &e.to_string()),

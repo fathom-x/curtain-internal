@@ -62,26 +62,41 @@ checks the SHA-256 recorded in the config, and every command refuses to run unde
 version than the pinned one.
 
 Or download a prebuilt binary. Each release carries static Linux (musl) and macOS binaries
-for x86_64 and arm64, with a `SHA256SUMS` file. While this repository is private, the
-download needs a GitHub login that can read it (`gh auth login` once, or `GH_TOKEN`):
+for x86_64 and arm64, with a `SHA256SUMS` file. They are published on
+[fathom-x/curtain-internal](https://github.com/fathom-x/curtain-internal/releases), which is
+public, so no login is needed:
 
 ```sh
-version=v0.1.0
+version=v0.1.2
 target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-gh release download "$version" --repo fathom-x/curtain --pattern "curtain-$target" --pattern SHA256SUMS
+base=https://github.com/fathom-x/curtain-internal/releases/download/$version
+curl -fsSLO "$base/curtain-$target" -O "$base/SHA256SUMS"
 grep " curtain-$target\$" SHA256SUMS | shasum -a 256 -c -
 install -m 755 "curtain-$target" ~/.local/bin/curtain
 ```
 
 Then run `curtain init` inside the repository to link, or `curtain setup` in a fresh clone of
-one that is already linked. The generated workflows pass the repository secret `CURTAIN_TOKEN`
-to their install step as `GH_TOKEN`: while this repository is private, store there a
-fine-grained token with read-only Contents on `fathom-x/curtain` only
-(`gh secret set CURTAIN_TOKEN --repo <owner>/<private repo>`). A workflow's own `GITHUB_TOKEN`
-cannot read here. `curtain doctor` reports a missing one.
+one that is already linked.
+
+`[curtain] releases` in `curtain.toml` names the repository (`owner/name`) that `curtain pin`
+and `.curtain/install.sh` download from; unset, it is this one. Point it at a public
+repository that carries the same releases and nothing needs a login:
+
+```toml
+[curtain]
+releases = "fathom-x/curtain-internal"
+```
+
+A private releases repository works too: both try `gh release download` first (its own login,
+or `GH_TOKEN`), and the generated workflows pass the repository secret `CURTAIN_TOKEN` to
+their install step as `GH_TOKEN`. Store there a fine-grained token with read-only Contents on
+that repository only; a workflow's own `GITHUB_TOKEN` cannot read another private repository.
+`curtain doctor` says whether the workflows can download.
 
 A maintainer cuts a release by pushing a tag `v<version>` that matches `Cargo.toml`; the
-`Release binaries` workflow builds and publishes it. Dispatching that workflow by hand builds
+`Release binaries` workflow builds and publishes it in the repository the tag is pushed to.
+The public releases come from the same tag pushed to `fathom-x/curtain-internal`, whose
+staging trunk carries this tree, workflow included. Dispatching that workflow by hand builds
 the same files as workflow artifacts and publishes nothing.
 
 ## Link a repository
@@ -236,6 +251,7 @@ real control: Curtain's job is to make sure that review always happens first.
 | Key | Default | Meaning |
 |---|---|---|
 | `[curtain] version`, `sha256` | | The pinned release and its checksums per target (`curtain pin`) |
+| `[curtain] releases` | curtain's own repository | The GitHub repository (`owner/name`) whose releases `curtain pin` and the installer download |
 | `[tree.<name>] path` | | Where the public tree is mounted (`public`) |
 | `staging_prefix` | `internal/` | Prefix of the staging branches in the private repository (`init --staging-prefix`) |
 | `upstream`, `upstream_push` | | The public repository, to fetch and to publish |
