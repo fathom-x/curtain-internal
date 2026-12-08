@@ -1,5 +1,5 @@
 //! `curtain pin`: record the curtain release this project runs, with its checksums.
-use crate::config::{self, SOURCE_REPO};
+use crate::config::{self, Tool};
 use anyhow::{Context, Result, anyhow};
 use std::path::Path;
 use std::process::Command;
@@ -24,20 +24,30 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("could not read {}", path.display()))?;
     let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", config::FILE))?;
+    let releases = Tool {
+        releases: doc
+            .get("curtain")
+            .and_then(|t| t.get("releases"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        ..Tool::default()
+    }
+    .releases_repo()
+    .to_string();
     let custom = std::env::var("CURTAIN_RELEASE_URL")
         .ok()
         .filter(|s| !s.is_empty());
     let base = custom
         .clone()
-        .unwrap_or_else(|| format!("{SOURCE_REPO}/releases/download"));
+        .unwrap_or_else(|| format!("https://github.com/{releases}/releases/download"));
     let url = format!("{base}/v{version}/SHA256SUMS");
-    // A private source repository serves release assets only to a GitHub login: try `gh`
+    // A private repository serves release assets only to a GitHub login: try `gh`
     // (its own login, or GH_TOKEN) first, then the plain URL.
     let tag = format!("v{version}");
     let via_gh = || {
         Command::new("gh")
             .args(["release", "download", &tag, "--repo"])
-            .arg(config::source_repo_for_gh())
+            .arg(&releases)
             .args(["--pattern", "SHA256SUMS", "--output", "-"])
             .stderr(std::process::Stdio::null())
             .output()
@@ -79,7 +89,7 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
              Until [curtain.sha256] is filled in, .curtain/install.sh refuses to download a \
              binary; CI and agent sessions need curtain {version} installed another way.{}",
             if custom.is_none() {
-                "\nIf the release exists and the repository is private, log in with `gh auth \
+                "\nIf the release exists and its repository is private, log in with `gh auth \
                  login` (or set GH_TOKEN) and run `curtain pin` again."
             } else {
                 ""

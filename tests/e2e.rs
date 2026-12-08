@@ -919,6 +919,53 @@ fn the_installer_runs_only_the_pinned_release_with_the_recorded_checksum() {
 }
 
 #[test]
+fn the_installer_and_pin_download_from_the_configured_releases_repository() {
+    let w = World::linked("");
+    let version = env!("CARGO_PKG_VERSION");
+    // A stand-in `gh` that logs its arguments and serves the release from disk.
+    w.sh(
+        ".",
+        &format!(
+            r#"mkdir -p rel bin
+               for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do cp "{BIN}" rel/curtain-$t; done
+               (cd rel && (sha256sum curtain-* 2>/dev/null || shasum -a 256 curtain-*) > SHA256SUMS)
+               cat > bin/gh <<EOF
+#!/bin/sh
+echo "\$*" >> "$ROOT/gh.log"
+while [ \$# -gt 0 ]; do
+  case "\$1" in --pattern) p=\$2; shift ;; --output) o=\$2; shift ;; esac
+  shift
+done
+if [ "\$o" = - ]; then cat "$ROOT/rel/\$p"; else cp "$ROOT/rel/\$p" "\$o"; fi
+EOF
+               chmod +x bin/gh"#
+        ),
+    )
+    .assert_ok();
+    w.sh(
+        "priv",
+        r#"awk '{ print } $0 == "[curtain]" { print "releases = \"https://github.com/acme/curtain-mirror\"" }' curtain.toml > c && mv c curtain.toml
+           grep -q '^releases = ' curtain.toml"#,
+    )
+    .assert_ok();
+    w.sh("priv", "PATH=\"$ROOT/bin:$PATH\" curtain pin")
+        .assert_ok()
+        .has("4 checksum(s)");
+    w.sh(
+        "priv",
+        "env -i HOME=\"$ROOT/home\" PATH=\"$ROOT/bin:/usr/bin:/bin\" sh .curtain/install.sh --version",
+    )
+    .assert_ok()
+    .has(&format!("curtain {version}"));
+    let log = w.read("gh.log");
+    assert_eq!(
+        log.matches("--repo acme/curtain-mirror").count(),
+        2,
+        "{log}"
+    );
+}
+
+#[test]
 fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     let w = World::new();
     w.sh(".", "git init -q --bare empty.git").assert_ok();
