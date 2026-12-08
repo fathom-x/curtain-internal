@@ -11,6 +11,12 @@ version = 1
 [curtain]
 version = "0.1.0"
 
+[curtain.sha256]
+aarch64-apple-darwin = "264eff7d00496c20a1f8ac9dec1f999276beffc837571beb9b0eff57bf02aac7"
+aarch64-unknown-linux-musl = "9880e00e588961f70304282c9fd492d836dca6f992da83bc878b0f0989362795"
+x86_64-apple-darwin = "3a10fae77f51e3d1a7a4457aae82d998ee6143a10a199bd71ae2328d7ca1d02d"
+x86_64-unknown-linux-musl = "24aa9c14edc449a739e6280972d3b72edf2e2a342313a5defcffeb74944eebe7"
+
 # A public tree: a submodule whose history is staged here, under staging_prefix, and
 # published to upstream by the sync workflow.
 [tree.public]
