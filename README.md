@@ -185,6 +185,17 @@ release` with a commit or tag of the public trunk: it runs `curtain verify`, che
 commit is published and a fast-forward of the release branch, and moves the release branch
 (and pushes the tag) with the publish key.
 
+Two of these are choices `init` asks about (`--land-approval`, `--sync-schedule`):
+
+- **What approves a land** (`[land] approval`): `review`, the default, needs an approving
+  review on the pull request. `dispatch` makes the maintainer who dispatches `Curtain land`
+  the approval, for a project whose maintainers answer for what they land without a second
+  reviewer: the dispatching account needs the admin or maintain role (write access, enough to
+  dispatch a workflow, is not), and a review requesting changes still blocks.
+- **When sync runs** (`[sync] schedule`): after every land, and also every ten minutes by
+  default, so what lands publicly first is mirrored without anyone asking. Any five-field cron
+  expression works, or `manual` for no schedule.
+
 ## Contributors and AI attribution
 
 `curtain.toml` lists who may appear in public history:
@@ -273,6 +284,8 @@ real control: Curtain's job is to make sure that review always happens first.
 | `content_skip_paths` | | Files whose added lines are not searched |
 | `[signing] require` | `none` | `none`, `releases`, `landed` or `all` |
 | `[agents] files` | every listed agent | Which agents get a tool-specific instruction file |
+| `[land] approval` | `review` | `review` (an approving review) or `dispatch` (the dispatching maintainer) |
+| `[sync] schedule` | `7-59/10 * * * *` | The sync workflow's cron schedule, or `manual` |
 
 ## Signing
 

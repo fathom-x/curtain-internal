@@ -6,7 +6,7 @@
 //! required answer it lacks. Nothing is written before the review step, and nothing is ever
 //! pushed.
 use crate::attribution::Agents;
-use crate::config::{self, Config, Policy, Repo, Require, split_identity, valid_name};
+use crate::config::{self, Approval, Config, Policy, Repo, Require, split_identity, valid_name};
 use crate::signing::KeySpec;
 use crate::{agents, check, generated, git, presets, setup};
 use anyhow::{Context, Result, anyhow, bail};
@@ -54,6 +54,13 @@ pub struct InitArgs {
     /// The URL the sync workflow pushes to with the deploy key
     #[arg(long, value_name = "URL")]
     pub upstream_push: Option<String>,
+    /// What approves a pull request for the land workflow: review (an approving review) or
+    /// dispatch (the maintainer who dispatches it, with the admin or maintain role)
+    #[arg(long, value_name = "review|dispatch")]
+    pub land_approval: Option<Approval>,
+    /// When the sync workflow runs besides after a land: a cron expression, or manual
+    #[arg(long, value_name = "CRON|manual")]
+    pub sync_schedule: Option<String>,
     /// A person and their public identity: "Name <email>" or key="Name <email>"
     #[arg(long = "human", value_name = "IDENTITY")]
     pub humans: Vec<String>,
@@ -276,6 +283,8 @@ struct Answers {
     release_pointer: Option<String>,
     protected: Option<Vec<String>>,
     upstream_push: Option<String>,
+    land_approval: Option<Approval>,
+    sync_schedule: Option<String>,
     humans: BTreeMap<String, Human>,
     agents: BTreeMap<String, AgentEntry>,
     unlisted: Option<Policy>,
@@ -334,6 +343,8 @@ fn parse_identity(s: &str) -> Result<String> {
 /// Release lines named after a semantic version's major and minor parts: `1.4.x`.
 /// The answer (and `--agent` value) that lists every agent curtain knows.
 const ALL_AGENTS: &str = "all";
+/// The hourly choice for the sync schedule.
+const HOURLY_SYNC: &str = "17 * * * *";
 const SEMVER_RELEASE_LINES: &str = r"[0-9]+\.[0-9]+\.x";
 /// Release lines named after a major version: `1.x`.
 const MAJOR_RELEASE_LINES: &str = r"[0-9]+\.x";
@@ -761,6 +772,82 @@ fn gather(
             .then(|| crate::ci::slug_of(&a.upstream).map(|s| format!("git@github.com:{s}.git")))
             .flatten()
     });
+
+    // How changes land and when the sync workflow runs: repository-wide settings, asked
+    // with the tree because they move its branches.
+    let had_approval = existing.map(|c| c.land.approval);
+    let approval = match args.land_approval {
+        Some(a) => a,
+        None => {
+            const APPROVALS: [Approval; 2] = [Approval::Review, Approval::Dispatch];
+            let options = [
+                "An approving review: the pull request needs a reviewer's approval before a \
+                 maintainer dispatches the land workflow (recommended for teams)"
+                    .to_string(),
+                "The dispatch: the maintainer who dispatches the land workflow is the approval \
+                 (admin or maintain role; a review requesting changes still blocks)"
+                    .to_string(),
+            ];
+            let proposed = had_approval.unwrap_or_default();
+            APPROVALS[ui.choose(
+                "What approves a pull request into a staging mainline for landing?",
+                &options,
+                APPROVALS.iter().position(|a| *a == proposed).unwrap_or(0),
+            )?]
+        }
+    };
+    a.land_approval = match had_approval {
+        Some(h) if h == approval => None,
+        _ => Some(approval),
+    };
+    let had_cron = existing.map_or(Some(config::DEFAULT_SYNC_SCHEDULE.to_string()), |c| {
+        c.sync.cron().map(str::to_string)
+    });
+    let schedule = match &args.sync_schedule {
+        Some(s) => {
+            config::check_schedule(s).context("--sync-schedule")?;
+            s.trim().to_string()
+        }
+        None => {
+            let options = [
+                format!(
+                    "Every 10 minutes ({}): what lands publicly first is mirrored without \
+                     anyone asking (recommended)",
+                    config::DEFAULT_SYNC_SCHEDULE
+                ),
+                format!("Hourly ({HOURLY_SYNC})"),
+                "Manual: only after a land, or when dispatched by hand".to_string(),
+                "Custom: a cron expression of my own".to_string(),
+            ];
+            let proposed = match had_cron.as_deref() {
+                Some(config::DEFAULT_SYNC_SCHEDULE) => 0,
+                Some(HOURLY_SYNC) => 1,
+                None => 2,
+                Some(_) => 3,
+            };
+            match ui.choose(
+                "When does the sync workflow run, besides after every land?",
+                &options,
+                proposed,
+            )? {
+                0 => config::DEFAULT_SYNC_SCHEDULE.to_string(),
+                1 => HOURLY_SYNC.to_string(),
+                2 => config::MANUAL_SYNC.to_string(),
+                _ => ui.parsed(
+                    "Cron expression (five fields, UTC)",
+                    had_cron.as_deref().unwrap_or(config::DEFAULT_SYNC_SCHEDULE),
+                    |s| {
+                        config::check_schedule(s)?;
+                        Ok(s.trim().to_string())
+                    },
+                )?,
+            }
+        }
+    };
+    // What the answer means, compared with what the link means now.
+    let means = |s: &str| (s != config::MANUAL_SYNC).then(|| s.to_string());
+    // The same meaning keeps the key as written, or absent.
+    a.sync_schedule = (existing.is_none() || means(&schedule) != had_cron).then_some(schedule);
 
     // 3. People.
     ui.step(3, "People: who may appear in public history");
@@ -1464,6 +1551,26 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
             list.push(g.as_str());
         }
         set(t, "protected", list.into());
+    }
+
+    if let Some(ap) = a.land_approval {
+        let t = table(
+            doc,
+            &["land"],
+            "What approves a pull request into a staging mainline for the land workflow:\n\
+             review (an approving review) or dispatch (the maintainer who dispatches it, with\n\
+             the admin or maintain role; a review requesting changes still blocks).",
+        );
+        set(t, "approval", ap.as_str().into());
+    }
+    if let Some(sc) = &a.sync_schedule {
+        let t = table(
+            doc,
+            &["sync"],
+            "When the sync workflow runs besides after every land: a cron expression (UTC),\n\
+             or \"manual\" for only after a land or when dispatched by hand.",
+        );
+        set(t, "schedule", sc.as_str().into());
     }
 
     let mut first = !doc.as_table().contains_key("contributors");

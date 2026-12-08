@@ -1,6 +1,6 @@
 //! The commands the generated workflows run. They talk to GitHub through the `gh` CLI.
 use crate::check::{self, Checker, Options};
-use crate::config::{Repo, Require, Tree};
+use crate::config::{Approval, Repo, Require, Tree};
 use crate::{git, setup, signing};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -211,6 +211,12 @@ fn gate_private(repo: &Repo, pr: u64, p: &Pull) -> Result<bool> {
     Ok(failed)
 }
 
+/// Whether a role may land by dispatching the workflow (`[land] approval = "dispatch"`).
+/// Write access is enough to dispatch a workflow, so it is not enough to approve.
+fn dispatch_may_land(role: &str) -> bool {
+    matches!(role, "admin" | "maintain")
+}
+
 /// `curtain ci land <pr>`: fast-forwards a staging mainline to an approved, green head.
 pub fn land(repo: &Repo, pr: u64) -> Result<()> {
     let slug = private_slug(repo)?;
@@ -234,10 +240,43 @@ pub fn land(repo: &Repo, pr: u64) -> Result<()> {
         "--jq",
         ".reviewDecision",
     ])?;
-    if decision != "APPROVED" {
-        return Err(no(&format!(
-            "the pull request is not approved (review decision: {decision})"
-        )));
+    match repo.config.land.approval {
+        Approval::Review => {
+            if decision != "APPROVED" {
+                return Err(no(&format!(
+                    "the pull request is not approved (review decision: {decision})"
+                )));
+            }
+        }
+        Approval::Dispatch => {
+            // The dispatch is the approval, so only a maintainer's counts. The triggering
+            // actor is whoever started this run (a re-run included); `role_name`, not the
+            // legacy `permission` field, which reports maintain as write.
+            let who = std::env::var("GITHUB_TRIGGERING_ACTOR")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .or_else(|| std::env::var("GITHUB_ACTOR").ok())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| no("no dispatching account (GITHUB_TRIGGERING_ACTOR is unset)"))?;
+            let role = gh(&[
+                "api",
+                &format!("repos/{slug}/collaborators/{who}/permission"),
+                "--jq",
+                ".role_name",
+            ])
+            .map_err(|_| no(&format!("could not read {who}'s role on {slug}")))?;
+            if !dispatch_may_land(&role) {
+                return Err(no(&format!(
+                    "{who} has the {role} role; with [land] approval = \"dispatch\", landing \
+                     takes maintain or admin"
+                )));
+            }
+            if decision == "CHANGES_REQUESTED" {
+                return Err(no(
+                    "a review requests changes; resolve it or dismiss the review first",
+                ));
+            }
+        }
     }
     let (tree, _branch) = staging_target(repo, &p.base).ok_or_else(|| {
         no(&format!(
@@ -300,6 +339,15 @@ pub fn land(repo: &Repo, pr: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_maintainer_lands_by_dispatch() {
+        assert!(dispatch_may_land("admin"));
+        assert!(dispatch_may_land("maintain"));
+        for role in ["write", "triage", "read", ""] {
+            assert!(!dispatch_may_land(role), "{role}");
+        }
+    }
 
     #[test]
     fn slugs() {
