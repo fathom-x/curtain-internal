@@ -32,9 +32,11 @@ acme-internal/                 private repository
 - **Private files wrap the public tree.** Agent notes, planning docs and the checks live in
   the private repository, outside the submodule.
 - **Public history is staged privately.** The submodule's `origin` is the private repository,
-  restricted to the `public/*` branches; `upstream` is the public repository, fetch only.
+  restricted to the staging branches, `internal/*`; `upstream` is the public repository, fetch
+  only. The folder is `public/` because it holds what is published; the branches are
+  `internal/*` because they are this repository's own, holding it before review.
 - **Changes reach `main` through `dev`.** By default the public trunk is `dev`: every
-  reviewed change is staged on `public/dev` and published to `dev`. The public `main` is the
+  reviewed change is staged on `internal/dev` and published to `dev`. The public `main` is the
   release branch, fed from `dev` and moved only by a maintainer to a commit that
   `curtain verify` passes. `init` starts `dev` from an existing `main`.
 - **A commit written in `public/` is the public commit.** It is reviewed on a pull request in
@@ -113,7 +115,7 @@ to turn publishing on. `curtain doctor` checks those settings afterwards.
 
 ```sh
 CURTAIN_IDENTITY=ada curtain setup   # once per clone: remotes, identity, hooks
-curtain start fix-parser             # creates public/fix-parser from the staging trunk
+curtain start fix-parser             # creates internal/fix-parser from the staging trunk
 curtain check                        # what the gate will say
 ```
 
@@ -207,7 +209,7 @@ real control: Curtain's job is to make sure that review always happens first.
 |---|---|---|
 | `[curtain] version`, `sha256` | | The pinned release and its checksums per target (`curtain pin`) |
 | `[tree.<name>] path` | | Where the public tree is mounted (`public`) |
-| `staging_prefix` | `<path>/` | Prefix of the staging branches in the private repository |
+| `staging_prefix` | `internal/` | Prefix of the staging branches in the private repository (`init --staging-prefix`) |
 | `upstream`, `upstream_push` | | The public repository, to fetch and to publish |
 | `trunk` | `main` (the wizard proposes `dev`) | The public integration branch every change lands on; `<prefix><trunk>` is the staging trunk |
 | `release_lines` | | A regex for release branches, which fast-forward like the trunk |
@@ -266,7 +268,7 @@ after the plan), and changes only what differs, so it is safe to run again.
 
 In the private repository:
 
-- a branch ruleset on the staging mainlines only (by default the trunk, `public/dev`, plus
+- a branch ruleset on the staging mainlines only (by default the trunk, `internal/dev`, plus
   the release lines; `protected` under `[tree]` lists them) that restricts updates, blocks
   force pushes and deletions, and requires the `curtain-gate` status, with **Deploy keys** as
   the only bypass and Repository admin left off. Nobody can update those branches directly,
@@ -309,6 +311,27 @@ schedule. It mirrors what the public trunk has that staging lacks, publishes sta
 public trunk, and commits on the default branch to move the submodule pointer.
 
 To land by hand, add Repository admin to the ruleset's bypass, push, then remove it again.
+
+## Renaming the staging branches
+
+Earlier builds of curtain defaulted the staging prefix to the tree's path, so a tree at `public/`
+staged on `public/*`. The default is now `internal/`. A `curtain.toml` that `init` wrote
+names its prefix and keeps it. To move a project to `internal/*`:
+
+1. Pause landing, and copy each staging branch on the private repository:
+   `git push origin refs/remotes/origin/public/dev:refs/heads/internal/dev`, the same for
+   every release line and open topic branch, from a clone of the public tree.
+2. Set `staging_prefix = "internal/"` (or remove the key) and run `curtain agents`, which
+   rewrites `AGENTS.md` and the workflows. Commit and push.
+3. Run `curtain apply`: it moves the staging ruleset's targets to the new branches.
+4. Retarget each open pull request to `internal/dev`, then delete the old `public/*`
+   branches.
+5. In every clone, run `curtain setup` again: it rewires `origin`'s fetch refspec and the
+   hooks.
+
+`curtain setup` names the old prefix when the private repository has the staging trunk under
+another one, which is what a project whose `curtain.toml` never named a prefix sees after an
+upgrade: set `staging_prefix` to the old prefix, or rename as above.
 
 ## When the repository behind the curtain is public too
 

@@ -35,6 +35,10 @@ pub struct InitArgs {
     /// The public integration branch
     #[arg(long, value_name = "BRANCH")]
     pub trunk: Option<String>,
+    /// Prefix of the staging branches in this repository, ending in a slash (default
+    /// `internal/`; an existing link keeps its own)
+    #[arg(long, value_name = "PREFIX")]
+    pub staging_prefix: Option<String>,
     /// Regular expression for release-line branches (default '[0-9]+\.[0-9]+\.x', as in
     /// 1.4.x; '' for none)
     #[arg(long, value_name = "REGEX")]
@@ -212,6 +216,7 @@ struct Answers {
     path: String,
     upstream: String,
     trunk: String,
+    staging_prefix: String,
     release_lines: Option<String>,
     release_pointer: Option<String>,
     protected: Option<Vec<String>>,
@@ -575,9 +580,18 @@ fn gather(
             a.trunk
         );
     }
-    let prefix = current
-        .and_then(|t| t.staging_prefix.clone())
-        .unwrap_or_else(|| format!("{}/", a.path));
+    a.staging_prefix = match (&args.staging_prefix, current) {
+        (Some(p), _) => p.clone(),
+        (None, Some(t)) => t.prefix(),
+        _ => config::DEFAULT_STAGING_PREFIX.to_string(),
+    };
+    if !a.staging_prefix.ends_with('/') || a.staging_prefix.starts_with('/') {
+        bail!(
+            "--staging-prefix {:?} must end with a slash and not start with one, as in internal/",
+            a.staging_prefix
+        );
+    }
+    let prefix = a.staging_prefix.clone();
     a.protected = if !args.protected.is_empty() {
         Some(args.protected.clone())
     } else if current.is_some_and(|t| !t.protected.is_empty()) {
@@ -1210,9 +1224,7 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
          published to upstream by the sync workflow.",
     );
     set(t, "path", a.path.as_str().into());
-    if !t.contains_key("staging_prefix") {
-        set(t, "staging_prefix", format!("{}/", a.path).into());
-    }
+    set(t, "staging_prefix", a.staging_prefix.as_str().into());
     set(t, "upstream", a.upstream.as_str().into());
     if let Some(p) = &a.upstream_push {
         set(t, "upstream_push", p.as_str().into());
@@ -1970,6 +1982,7 @@ mod tests {
             path: "public".into(),
             upstream: "https://github.com/acme/widget".into(),
             trunk: "main".into(),
+            staging_prefix: "internal/".into(),
             unlisted: Some(Policy::Drop),
             require: Some(Require::None),
             tracker_refs: Some("forbid".into()),

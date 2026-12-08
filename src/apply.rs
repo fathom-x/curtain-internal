@@ -704,14 +704,14 @@ mod tests {
     fn a_ruleset_as_github_returns_it_matches_what_apply_writes() {
         let want = ruleset(
             "curtain staging (public)",
-            vec!["refs/heads/public/dev".into()],
+            vec!["refs/heads/internal/dev".into()],
             vec![rule("update"), rule("deletion"), gate_rule()],
             true,
         );
         let have = json!({
             "id": 7, "name": "curtain staging (public)", "target": "branch",
             "source_type": "Repository", "enforcement": "active",
-            "conditions": {"ref_name": {"exclude": [], "include": ["refs/heads/public/dev"]}},
+            "conditions": {"ref_name": {"exclude": [], "include": ["refs/heads/internal/dev"]}},
             "rules": [
                 {"type": "deletion"},
                 {"type": "required_status_checks", "parameters": {
