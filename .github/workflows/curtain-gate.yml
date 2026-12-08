@@ -14,8 +14,10 @@ name: Curtain gate
 #   - nothing from the pull request is checked out, built or executed: the checkout, the
 #     installer and curtain.toml all come from the default branch, and curtain only reads the
 #     pull request's commits as data;
-#   - the job names no secret and no environment, so no deploy key can reach it (the keys
-#     live in environments only the default branch can use);
+#   - the job uses no environment, so no deploy key can reach it (the keys live in
+#     environments only the default branch can use); the one secret it names is
+#     CURTAIN_TOKEN, given only to the install step, which can at most read the curtain
+#     repository;
 #   - its token can read the repository and write a commit status, nothing else.
 #
 # Keep it that way: never add a step here that runs a file from the pull request.
@@ -59,6 +61,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Check what the pull request adds
         run: curtain ci gate --pr "$PR"

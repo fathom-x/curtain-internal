@@ -44,6 +44,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Load the deploy key
         env:

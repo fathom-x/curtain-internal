@@ -32,7 +32,16 @@ else
   url="${CURTAIN_RELEASE_URL:-https://github.com/fathom-x/curtain/releases/download}/v$version/curtain-$target"
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
-  curl -fsSL --retry 3 -o "$tmp" "$url" || { echo "curtain install: could not download $url" >&2; exit 1; }
+  # A private source repository serves release assets only to a GitHub login, so try `gh`
+  # (its own login, or GH_TOKEN) before the plain URL. The checksum below is checked either way.
+  if [ -z "${CURTAIN_RELEASE_URL:-}" ] && command -v gh >/dev/null 2>&1 &&
+    gh release download "v$version" --repo "github.com/fathom-x/curtain" --pattern "curtain-$target" --output "$tmp" --clobber 2>/dev/null; then
+    :
+  elif ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
+    echo "curtain install: could not download $url" >&2
+    [ -n "${CURTAIN_RELEASE_URL:-}" ] || echo "curtain install: if github.com/fathom-x/curtain is private, log in with \`gh auth login\` or set GH_TOKEN to a token that can read it" >&2
+    exit 1
+  fi
   if command -v sha256sum >/dev/null 2>&1; then
     got=$(sha256sum "$tmp" | cut -d' ' -f1)
   else

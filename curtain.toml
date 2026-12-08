@@ -9,13 +9,13 @@ version = 1
 # and .curtain/install.sh downloads it and checks the SHA-256 recorded here.
 # `curtain pin` updates both.
 [curtain]
-version = "0.1.0"
+version = "0.1.1"
 
 [curtain.sha256]
-aarch64-apple-darwin = "264eff7d00496c20a1f8ac9dec1f999276beffc837571beb9b0eff57bf02aac7"
-aarch64-unknown-linux-musl = "9880e00e588961f70304282c9fd492d836dca6f992da83bc878b0f0989362795"
-x86_64-apple-darwin = "3a10fae77f51e3d1a7a4457aae82d998ee6143a10a199bd71ae2328d7ca1d02d"
-x86_64-unknown-linux-musl = "24aa9c14edc449a739e6280972d3b72edf2e2a342313a5defcffeb74944eebe7"
+aarch64-apple-darwin = "c5013304973267e37be675bab1c26817cb77bf4f0c13526d4334d4bab8a598fc"
+aarch64-unknown-linux-musl = "845ed3d8b240d353d55a74c3a04a4ae1aa0102ff73a4e5a7d39e76064b0db41e"
+x86_64-apple-darwin = "4c3f4cb2ba812814ded60e2d9d715a06f6718a92a37db9cc5c68e8cb5097e5ff"
+x86_64-unknown-linux-musl = "a7d334749886d8a6a181898c2ad2b5949837d7a5dc88d91b63281a0a3ac0df92"
 
 # A public tree: a submodule whose history is staged here, under staging_prefix, and
 # published to upstream by the sync workflow.

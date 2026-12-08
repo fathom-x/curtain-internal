@@ -11,8 +11,8 @@ name: Curtain PR check
 # warnings (a private name or a flagged file in the diff). Once merged publicly, the commits
 # come back here unchanged through the sync workflow's mirror.
 #
-# It only reads the public repository and needs no secret. It builds and runs nothing from
-# the pull request.
+# It only reads the public repository and needs no secret but CURTAIN_TOKEN, for the install
+# step. It builds and runs nothing from the pull request.
 
 on:
   workflow_dispatch:
@@ -43,6 +43,8 @@ jobs:
 
       - name: Install the pinned curtain
         run: sh .curtain/install.sh
+        env:
+          GH_TOKEN: ${{ secrets.CURTAIN_TOKEN }}
 
       - name: Fetch the pull request and check it
         run: |
