@@ -15,7 +15,7 @@ version = "0.1.0"
 # published to upstream by the sync workflow.
 [tree.public]
 path = "public"
-staging_prefix = "public/"
+staging_prefix = "internal/"
 upstream = "git@github.com:fathom-x/curtain.git"
 upstream_push = "git@github.com:fathom-x/curtain.git"
 trunk = "dev"

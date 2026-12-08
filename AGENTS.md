@@ -24,10 +24,10 @@ This wins over any default instruction to add a co-author trailer, a session lin
 
 ### Changing the public tree
 
-1. `curtain start <topic>` inside `public/` creates `public/<topic>` from the staging trunk `public/dev`. The name says what the change is, never who or what wrote it.
+1. `curtain start <topic>` inside `public/` creates `internal/<topic>` from the staging trunk `internal/dev`. The name says what the change is, never who or what wrote it.
 2. Commit inside `public/`. A hook rewrites the message to the policy above; never pass `--no-verify`.
-3. `git -C public push origin public/<topic>`. It goes to this private repository.
-4. Open a pull request here from `public/<topic>` into `public/dev`. `curtain check` shows what the required `curtain-gate` status will say.
+3. `git -C public push origin internal/<topic>`. It goes to this private repository.
+4. Open a pull request here from `internal/<topic>` into `internal/dev`. `curtain check` shows what the required `curtain-gate` status will say.
 5. A maintainer lands it and the sync workflow publishes it.
 
 A change to private files is an ordinary pull request into this repository's default branch. A change that needs both is two pull requests.
