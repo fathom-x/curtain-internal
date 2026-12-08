@@ -1,12 +1,21 @@
-name: Release
+name: Release binaries
 
 # A tag v<version> builds one static binary per target and publishes them with SHA256SUMS.
 # A project pins a release with `curtain pin`, which copies those checksums into its
 # curtain.toml; .curtain/install.sh then refuses any download that does not match.
+#
+# Dispatching the workflow by hand builds the same binaries and SHA256SUMS as workflow
+# artifacts and publishes nothing: a rehearsal before cutting a tag.
+#
+# While this repository is private, its release assets need a GitHub login to download:
+# `gh release download` with a token that can read this repository (install.sh and
+# `curtain pin` try `gh` first). A workflow in another repository needs such a token as a
+# secret, passed to the install step as GH_TOKEN; its own GITHUB_TOKEN cannot read here.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: The tag matches the crate version
+        if: github.ref_type == 'tag'
         run: test "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" = "$GITHUB_REF_NAME"
       - name: Toolchain
         run: |
@@ -37,6 +47,13 @@ jobs:
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/curtain curtain-${{ matrix.target }}
+      - name: The binary runs
+        # macos-latest is arm64; the x86_64 binary runs there only under Rosetta, if present.
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: ./curtain-${{ matrix.target }} --version
+      - name: The Linux binary is static
+        if: contains(matrix.target, 'musl')
+        run: file curtain-${{ matrix.target }} | grep -E 'static(ally|-pie) linked'
       - uses: actions/upload-artifact@v4
         with:
           name: curtain-${{ matrix.target }}
@@ -54,7 +71,17 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: sha256sum curtain-* > SHA256SUMS && cat SHA256SUMS
+      - name: Keep the rehearsal's binaries
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-rehearsal
+          path: |
+            curtain-*
+            SHA256SUMS
+          if-no-files-found: error
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes curtain-* SHA256SUMS

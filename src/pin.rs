@@ -24,18 +24,41 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("could not read {}", path.display()))?;
     let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", config::FILE))?;
-    let base = std::env::var("CURTAIN_RELEASE_URL")
+    let custom = std::env::var("CURTAIN_RELEASE_URL")
         .ok()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let base = custom
+        .clone()
         .unwrap_or_else(|| format!("{SOURCE_REPO}/releases/download"));
     let url = format!("{base}/v{version}/SHA256SUMS");
-    let out = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", &url])
-        .output();
-    let sums = match out {
+    // A private source repository serves release assets only to a GitHub login: try `gh`
+    // (its own login, or GH_TOKEN) first, then the plain URL.
+    let tag = format!("v{version}");
+    let via_gh = || {
+        Command::new("gh")
+            .args(["release", "download", &tag, "--repo"])
+            .arg(config::source_repo_for_gh())
+            .args(["--pattern", "SHA256SUMS", "--output", "-"])
+            .stderr(std::process::Stdio::null())
+            .output()
+    };
+    let via_curl = || {
+        Command::new("curl")
+            .args(["-fsSL", "--retry", "2", &url])
+            .output()
+    };
+    let read = |out: std::io::Result<std::process::Output>| match out {
         Ok(o) if o.status.success() => parse_sums(&String::from_utf8_lossy(&o.stdout)),
         _ => vec![],
     };
+    let mut sums = if custom.is_none() {
+        read(via_gh())
+    } else {
+        vec![]
+    };
+    if sums.is_empty() {
+        sums = read(via_curl());
+    }
     if !doc.as_table().contains_key("curtain") {
         doc.as_table_mut()
             .insert("curtain", Item::Table(Table::new()));
@@ -54,7 +77,13 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
         eprintln!(
             "curtain pin: pinned {version}, but could not read its checksums from {url}.\n\
              Until [curtain.sha256] is filled in, .curtain/install.sh refuses to download a \
-             binary; CI and agent sessions need curtain {version} installed another way."
+             binary; CI and agent sessions need curtain {version} installed another way.{}",
+            if custom.is_none() {
+                "\nIf the release exists and the repository is private, log in with `gh auth \
+                 login` (or set GH_TOKEN) and run `curtain pin` again."
+            } else {
+                ""
+            }
         );
     } else {
         println!(

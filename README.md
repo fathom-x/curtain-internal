@@ -61,6 +61,27 @@ Releases also carry prebuilt static binaries. A linked project pins one release 
 checks the SHA-256 recorded in the config, and every command refuses to run under a different
 version than the pinned one.
 
+Or download a prebuilt binary. Each release carries static Linux (musl) and macOS binaries
+for x86_64 and arm64, with a `SHA256SUMS` file. While this repository is private, the
+download needs a GitHub login that can read it (`gh auth login` once, or `GH_TOKEN`):
+
+```sh
+version=v0.1.0
+target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
+gh release download "$version" --repo fathom-x/curtain --pattern "curtain-$target" --pattern SHA256SUMS
+grep " curtain-$target\$" SHA256SUMS | shasum -a 256 -c -
+install -m 755 "curtain-$target" ~/.local/bin/curtain
+```
+
+Then run `curtain init` inside the repository to link, or `curtain setup` in a fresh clone of
+one that is already linked. A workflow in another repository that runs `.curtain/install.sh`
+needs a token that can read this repository, as a secret passed to that step as `GH_TOKEN`:
+its own `GITHUB_TOKEN` cannot read here.
+
+A maintainer cuts a release by pushing a tag `v<version>` that matches `Cargo.toml`; the
+`Release binaries` workflow builds and publishes it. Dispatching that workflow by hand builds
+the same files as workflow artifacts and publishes nothing.
+
 ## Link a repository
 
 Inside an existing private repository:
