@@ -194,6 +194,61 @@ impl Ui {
             eprintln!("\n{n}. {title}");
         }
     }
+
+    /// A line of context before a question, such as what curtain.toml holds already.
+    fn note(&self, text: &str) {
+        if self.interactive {
+            eprintln!("{text}");
+        }
+    }
+}
+
+/// What a re-run's answer changes. A fresh link takes the answer as it is; an existing one
+/// gets `None` when the answer is what it holds already (the key is left alone, with its
+/// comment), and `Some("")` when the answer removes a value it holds.
+fn changed(existing: bool, had: Option<&str>, chosen: Option<String>) -> Option<String> {
+    if !existing {
+        return chosen;
+    }
+    if chosen.as_deref() == had {
+        return None;
+    }
+    Some(chosen.unwrap_or_default())
+}
+
+/// The value a key has after `changed`: the new one, or what was there.
+fn effective(had: Option<&str>, change: &Option<String>) -> Option<String> {
+    match change {
+        Some(s) if s.is_empty() => None,
+        Some(s) => Some(s.clone()),
+        None => had.map(str::to_string),
+    }
+}
+
+const REQUIRE: [Require; 4] = [
+    Require::None,
+    Require::Releases,
+    Require::Landed,
+    Require::All,
+];
+
+fn valid_trailer(s: &str) -> Result<String> {
+    let ok = s.to_ascii_lowercase().starts_with("co-authored-by: ")
+        && split_identity(&s["co-authored-by: ".len()..]).is_some();
+    if ok {
+        Ok(s.to_string())
+    } else {
+        bail!("write it as Co-authored-by: Name <email>")
+    }
+}
+
+fn valid_prefix(p: &str) -> Result<String> {
+    if !p.ends_with('/') || p.starts_with('/') {
+        bail!(
+            "--staging-prefix {p:?} must end with a slash and not start with one, as in internal/"
+        );
+    }
+    Ok(p.to_string())
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -230,6 +285,10 @@ struct Answers {
     tracker_refs: Option<String>,
     forbid_patterns: Vec<String>,
     no_agent_files: bool,
+    /// Remove `[agents] files = []`, which turned the tool-specific files off.
+    agent_files_on: bool,
+    /// `private_names` is the whole list, not names to add to it.
+    private_names_replace: bool,
     /// Signing keys given for agents, by agent.
     agent_keys: BTreeMap<String, Vec<String>>,
     /// Armored PGP public keys to write under `.curtain/keys/`, by fingerprint.
@@ -310,7 +369,7 @@ fn reachable(dir: &Path, url: &str) -> bool {
 /// How to reach a GitHub repository: SSH or HTTPS, whichever works with this machine's keys
 /// and credentials (git never asks for a password here).
 /// What a public commit says about an agent that helped write it.
-fn ask_policy(ui: &Ui, who: &str) -> Result<Policy> {
+fn ask_policy(ui: &Ui, who: &str, proposed: Policy) -> Result<Policy> {
     const POLICIES: [Policy; 3] = [Policy::Drop, Policy::Replace, Policy::Keep];
     let options = [
         "Drop: remove its co-author trailer, session link and \"Generated with\" footer \
@@ -324,7 +383,7 @@ fn ask_policy(ui: &Ui, who: &str) -> Result<Policy> {
     let i = ui.choose(
         &format!("What should public commits say about {who}?"),
         &options,
-        0,
+        POLICIES.iter().position(|p| *p == proposed).unwrap_or(0),
     )?;
     Ok(POLICIES[i])
 }
@@ -491,31 +550,35 @@ fn gather(
     }
     let current = existing.and_then(|c| c.tree.get(&a.tree));
     a.upstream = url;
-    a.path = match (&args.path, current) {
-        (Some(p), _) => p.clone(),
-        (None, Some(t)) => t.path.clone(),
-        _ => ui.line(
+    if current.is_some() {
+        ui.note(&format!(
+            "curtain.toml links the tree {:?} already; each question proposes what it holds.",
+            a.tree
+        ));
+    }
+    a.path = match &args.path {
+        Some(p) => p.clone(),
+        None => ui.line(
             "Where in this internal repository is the public tree mounted (a submodule \
              directory)?",
-            "public",
+            current.map_or("public", |t| t.path.as_str()),
         )?,
     };
-    a.trunk = match (&args.trunk, current) {
-        (Some(t), _) => t.clone(),
-        (None, Some(t)) => t.trunk.clone(),
-        _ => ui.line(
+    a.trunk = match &args.trunk {
+        Some(t) => t.clone(),
+        None => ui.line(
             &format!(
                 "Trunk of the public repository: the branch every reviewed change lands on \
-                 (staged here as {}/<trunk>)",
-                a.path
+                 (staged here as {}<trunk>)",
+                current.map_or(config::DEFAULT_STAGING_PREFIX.to_string(), |t| t.prefix())
             ),
-            "dev",
+            current.map_or("dev", |t| t.trunk.as_str()),
         )?,
     };
-    a.release_lines = match (&args.release_lines, current) {
-        (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
-        (None, Some(_)) => None,
-        _ => {
+    let had_lines = current.and_then(|t| t.release_lines.as_deref());
+    let chosen_lines = match &args.release_lines {
+        Some(r) => (!r.is_empty()).then(|| r.clone()),
+        None => {
             let options = [
                 format!("Semantic versions: 1.4.x, 2.0.x ({SEMVER_RELEASE_LINES})"),
                 format!("Major versions: 1.x, 2.x ({MAJOR_RELEASE_LINES})"),
@@ -523,44 +586,55 @@ fn gather(
                 "None: only the trunk and the release branch".to_string(),
                 "Custom: a regular expression of my own".to_string(),
             ];
+            let proposed = match (current, had_lines) {
+                (Some(_), None) => 3,
+                (_, Some(SEMVER_RELEASE_LINES)) | (None, None) => 0,
+                (_, Some(MAJOR_RELEASE_LINES)) => 1,
+                (_, Some(CALVER_RELEASE_LINES)) => 2,
+                (_, Some(_)) => 4,
+            };
             match ui.choose(
                 "Release-line branches of the public repository (maintenance branches that \
                  take backports, which land and publish like the trunk):",
                 &options,
-                0,
+                proposed,
             )? {
                 0 => Some(SEMVER_RELEASE_LINES.to_string()),
                 1 => Some(MAJOR_RELEASE_LINES.to_string()),
                 2 => Some(CALVER_RELEASE_LINES.to_string()),
                 3 => None,
                 _ => {
-                    let r = ui.parsed("Regular expression for release-line branches", "", |s| {
-                        if s.is_empty() {
-                            bail!("a regular expression is required")
-                        }
-                        regex::Regex::new(&format!("^(?:{s})$"))
-                            .map(|_| s.to_string())
-                            .map_err(|e| anyhow!("not a regular expression: {e}"))
-                    })?;
+                    let r = ui.parsed(
+                        "Regular expression for release-line branches",
+                        had_lines.unwrap_or(""),
+                        |s| {
+                            if s.is_empty() {
+                                bail!("a regular expression is required")
+                            }
+                            regex::Regex::new(&format!("^(?:{s})$"))
+                                .map(|_| s.to_string())
+                                .map_err(|e| anyhow!("not a regular expression: {e}"))
+                        },
+                    )?;
                     Some(r)
                 }
             }
         }
     };
-    a.release_pointer = match (&args.release_pointer, current) {
-        (Some(r), _) => (!r.is_empty()).then(|| r.clone()),
-        (None, Some(_)) => None,
-        _ => {
+    a.release_lines = changed(current.is_some(), had_lines, chosen_lines);
+    let lines_now = effective(had_lines, &a.release_lines);
+    let had_pointer = current.and_then(|t| t.release_pointer.as_deref());
+    let chosen_pointer = match &args.release_pointer {
+        Some(r) => (!r.is_empty()).then(|| r.clone()),
+        None => {
             // Changes reach the release branch through the trunk. The public repository's
             // default branch is the usual one, unless it is the trunk already (a repository
-            // that defaults to dev): then main.
-            let default = remote_default_branch(root, &a.upstream)
-                .filter(|d| *d != a.trunk)
-                .unwrap_or_else(|| "main".into());
-            let proposed = if default == a.trunk {
-                ""
-            } else {
-                default.as_str()
+            // that defaults to dev): then main. A re-run proposes what the link holds.
+            let proposed = match current {
+                Some(_) => had_pointer.unwrap_or("-").to_string(),
+                None => remote_default_branch(root, &a.upstream)
+                    .filter(|d| *d != a.trunk)
+                    .unwrap_or_else(|| "main".into()),
             };
             let r = ui.line(
                 &format!(
@@ -568,12 +642,17 @@ fn gather(
                      when you release, to a signed commit already on {trunk} (- for none)",
                     trunk = a.trunk
                 ),
-                if proposed.is_empty() { "-" } else { proposed },
+                if proposed == a.trunk || proposed.is_empty() {
+                    "-"
+                } else {
+                    proposed.as_str()
+                },
             )?;
             (!r.is_empty() && r != "-").then_some(r)
         }
     };
-    if a.release_pointer.as_deref() == Some(a.trunk.as_str()) {
+    a.release_pointer = changed(current.is_some(), had_pointer, chosen_pointer);
+    if effective(had_pointer, &a.release_pointer).as_deref() == Some(a.trunk.as_str()) {
         bail!(
             "the release branch and the trunk are both {:?}: changes reach the release \
              branch through the trunk, so they must differ",
@@ -581,26 +660,27 @@ fn gather(
         );
     }
     a.staging_prefix = match (&args.staging_prefix, current) {
-        (Some(p), _) => p.clone(),
-        (None, Some(t)) => t.prefix(),
+        (Some(p), _) => valid_prefix(p)?,
+        (None, Some(t)) => ui.parsed(
+            "Prefix of the staging branches in this repository",
+            &t.prefix(),
+            valid_prefix,
+        )?,
         _ => config::DEFAULT_STAGING_PREFIX.to_string(),
     };
-    if !a.staging_prefix.ends_with('/') || a.staging_prefix.starts_with('/') {
-        bail!(
-            "--staging-prefix {:?} must end with a slash and not start with one, as in internal/",
-            a.staging_prefix
-        );
-    }
     let prefix = a.staging_prefix.clone();
+    // What the ruleset protects now: the listed globs, or the trunk alone when none are.
+    let had_protected: Option<Vec<String>> = current.map(|t| {
+        if t.protected.is_empty() {
+            vec![a.trunk.clone()]
+        } else {
+            t.protected.clone()
+        }
+    });
     a.protected = if !args.protected.is_empty() {
         Some(args.protected.clone())
-    } else if current.is_some_and(|t| !t.protected.is_empty()) {
-        None
     } else {
-        let release = a
-            .release_lines
-            .clone()
-            .or_else(|| current.and_then(|t| t.release_lines.clone()));
+        let release = lines_now.clone();
         let trunk = a.trunk.clone();
         let release_glob = match release.as_deref() {
             Some(SEMVER_RELEASE_LINES | MAJOR_RELEASE_LINES | CALVER_RELEASE_LINES) => {
@@ -624,10 +704,18 @@ fn gather(
                     .join(", ")
             ));
         }
-        if release.is_some() {
+        let trunk_only = release.is_some().then_some(options.len());
+        if trunk_only.is_some() {
             options.push(format!("The trunk only: {prefix}{trunk}"));
         }
         options.push("Custom: globs of my own".to_string());
+        let custom_index = options.len() - 1;
+        let proposed = match &had_protected {
+            None => 0,
+            Some(h) if mirror.as_ref() == Some(h) => 0,
+            Some(h) if trunk_only.is_some() && *h == [trunk.clone()] => trunk_only.unwrap(),
+            Some(_) => custom_index,
+        };
         let choice = ui.choose(
             &format!(
                 "Which staging branches does the branch ruleset protect? Only the land and \
@@ -635,14 +723,14 @@ fn gather(
                  that contributors push and rewrite:"
             ),
             &options,
-            0,
+            proposed,
         )?;
-        let custom = choice == options.len() - 1;
-        let globs: Vec<String> = if custom {
+        let globs: Vec<String> = if choice == custom_index {
             ui.parsed(
                 &format!("Globs under {prefix}, comma-separated"),
-                &mirror
+                &had_protected
                     .clone()
+                    .or_else(|| mirror.clone())
                     .unwrap_or_else(|| vec![trunk.clone()])
                     .join(", "),
                 |s| {
@@ -662,11 +750,14 @@ fn gather(
         } else {
             vec![trunk.clone()]
         };
-        (globs != [a.trunk.clone()]).then_some(globs)
+        match &had_protected {
+            Some(h) => (globs != *h).then_some(globs),
+            None => (globs != [a.trunk.clone()]).then_some(globs),
+        }
     };
     a.upstream_push = args.upstream_push.clone().or_else(|| {
         // The sync workflow publishes with an SSH deploy key.
-        (fresh || current.is_none())
+        (fresh || current.is_none_or(|t| t.upstream != a.upstream))
             .then(|| crate::ci::slug_of(&a.upstream).map(|s| format!("git@github.com:{s}.git")))
             .flatten()
     });
@@ -722,7 +813,25 @@ fn gather(
         let key = key_for(&public, &a.humans);
         a.humans.entry(key).or_default().public = public;
     }
-    if a.humans.is_empty() {
+    // A re-run lists the people already there and offers to add more.
+    let mut adding = a.humans.is_empty();
+    if !adding && !fresh && args.humans.is_empty() && ui.interactive {
+        ui.note("Listed in curtain.toml:");
+        for (key, h) in &a.humans {
+            let keys = if h.keys.is_empty() {
+                "no signing key".to_string()
+            } else {
+                h.keys
+                    .iter()
+                    .map(|k| clip(k))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            ui.note(&format!("  {key}: {} ({keys})", h.public));
+        }
+        adding = ui.confirm("Add another person?", false)?;
+    }
+    if adding {
         loop {
             let proposed = if a.humans.is_empty() {
                 me.clone().unwrap_or_default()
@@ -826,7 +935,23 @@ fn gather(
         } else {
             Require::None
         }),
-        _ => None,
+        _ => {
+            let had = existing.map(|c| c.signing.require).unwrap_or_default();
+            let options = [
+                "None: no signature is required".to_string(),
+                "Releases: the commit being shipped, and the head of a pull request into a \
+                 release line"
+                    .to_string(),
+                "Landed: the head of every pull request into a staging mainline".to_string(),
+                "All: every public commit".to_string(),
+            ];
+            let i = ui.choose(
+                "Which public commits must carry a listed person's signature?",
+                &options,
+                REQUIRE.iter().position(|r| *r == had).unwrap_or(0),
+            )?;
+            (REQUIRE[i] != had).then_some(REQUIRE[i])
+        }
     };
     if matches!(a.require, Some(r) if r != Require::None) && !any_key {
         eprintln!(
@@ -846,6 +971,18 @@ fn gather(
                 policy: ag.attribution,
                 patterns: ag.patterns.clone(),
             });
+        }
+    }
+    // A re-run asks each listed agent's policy again, proposing the one it has.
+    let review_agents = !fresh && args.agents.is_empty() && ui.interactive;
+    if review_agents {
+        let default = existing.map(|c| c.attribution.default).unwrap_or_default();
+        for (name, e) in a.agents.iter_mut() {
+            let had = e.policy.unwrap_or(default);
+            let p = ask_policy(ui, name, had)?;
+            if p != had {
+                e.policy = Some(p);
+            }
         }
     }
     let listed_before = a.agents.len();
@@ -893,23 +1030,34 @@ fn gather(
             e.patterns.push(pattern.to_string());
         }
     }
-    if fresh && args.agents.is_empty() && listed_before == 0 {
-        let mut proposed: Vec<String> = presets::detect_in_repo(root)
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        for name in agents_in_history(root) {
-            if !proposed.contains(&name) {
-                proposed.push(name);
+    if (fresh && args.agents.is_empty() && listed_before == 0) || review_agents {
+        let answer = if review_agents {
+            ui.line(
+                &format!(
+                    "Any other agents that work here? (comma-separated, or {ALL_AGENTS}; \
+                     known: {}; blank for none)",
+                    presets::names().join(", ")
+                ),
+                "",
+            )?
+        } else {
+            let mut proposed: Vec<String> = presets::detect_in_repo(root)
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            for name in agents_in_history(root) {
+                if !proposed.contains(&name) {
+                    proposed.push(name);
+                }
             }
-        }
-        let answer = ui.line(
-            &format!(
-                "Which agents work here? (comma-separated, or {ALL_AGENTS}; known: {})",
-                presets::names().join(", ")
-            ),
-            &proposed.join(", "),
-        )?;
+            ui.line(
+                &format!(
+                    "Which agents work here? (comma-separated, or {ALL_AGENTS}; known: {})",
+                    presets::names().join(", ")
+                ),
+                &proposed.join(", "),
+            )?
+        };
         let mut names = vec![];
         let mut all = false;
         for name in split_list(&answer) {
@@ -924,9 +1072,13 @@ fn gather(
                 names.push(name);
             }
         }
+        // A re-run asked about the agents listed already.
+        if review_agents {
+            names.retain(|n| !a.agents.contains_key(n));
+        }
         // With every known agent, one answer covers them all.
-        let shared = if all {
-            Some(ask_policy(ui, "these agents")?)
+        let shared = if all && !names.is_empty() {
+            Some(ask_policy(ui, "these agents", Policy::Drop)?)
         } else {
             None
         };
@@ -936,7 +1088,7 @@ fn gather(
             }
             let policy = match shared {
                 Some(p) => p,
-                None => ask_policy(ui, &name)?,
+                None => ask_policy(ui, &name, Policy::Drop)?,
             };
             let mut patterns = vec![];
             if presets::get(&name).is_none() {
@@ -963,7 +1115,14 @@ fn gather(
     }
     a.unlisted = match (args.unlisted_agents, fresh) {
         (Some(p), _) => Some(p),
-        (None, true) => Some(ask_policy(ui, "agents nobody listed")?),
+        (None, true) => Some(ask_policy(ui, "agents nobody listed", Policy::Drop)?),
+        (None, false) if ui.interactive => {
+            let had = existing
+                .map(|c| c.attribution.unlisted_agents)
+                .unwrap_or_default();
+            let p = ask_policy(ui, "agents nobody listed", had)?;
+            (p != had).then_some(p)
+        }
         _ => None,
     };
     let default_policy = existing.map(|c| c.attribution.default).unwrap_or_default();
@@ -983,16 +1142,16 @@ fn gather(
             Some(ui.parsed(
                 "The replacement line (Co-authored-by: Name <address the project owns>)",
                 "",
-                |s| {
-                    let ok = s.to_ascii_lowercase().starts_with("co-authored-by: ")
-                        && split_identity(&s["co-authored-by: ".len()..]).is_some();
-                    if ok {
-                        Ok(s.to_string())
-                    } else {
-                        bail!("write it as Co-authored-by: Name <email>")
-                    }
-                },
+                valid_trailer,
             )?)
+        }
+        (None, true, Some(had)) if ui.interactive => {
+            let t = ui.parsed(
+                "The replacement line (Co-authored-by: Name <address the project owns>)",
+                &had,
+                valid_trailer,
+            )?;
+            (t != had).then_some(t)
         }
         _ => None,
     };
@@ -1008,7 +1167,11 @@ fn gather(
     for p in &a.forbid_patterns {
         regex::Regex::new(p).with_context(|| format!("--forbid-pattern {p:?}"))?;
     }
-    if fresh && args.private_names.is_empty() {
+    let had_names: Vec<String> = existing
+        .map(|c| c.rules.private_names.clone())
+        .unwrap_or_default();
+    let review_names = !fresh && ui.interactive && args.private_names.is_empty();
+    if (fresh && args.private_names.is_empty()) || review_names {
         let own = git::try_git(root, ["remote", "get-url", "origin"])
             .as_deref()
             .and_then(check::repo_name);
@@ -1022,8 +1185,20 @@ fn gather(
                      for none)"
                 .into(),
         };
-        for n in split_list(&ui.line(&question, "")?) {
-            if n.contains('@') {
+        let question = if review_names {
+            format!("{question}; the answer replaces the list, - for none")
+        } else {
+            question
+        };
+        let proposed = if had_names.is_empty() && review_names {
+            "-".to_string()
+        } else {
+            had_names.join(", ")
+        };
+        let answer = ui.line(&question, &proposed)?;
+        for n in split_list(&answer).into_iter().filter(|n| n != "-") {
+            // A name the list holds already stays a name.
+            if n.contains('@') && !had_names.contains(&n) {
                 if a.humans.values().any(|h| {
                     h.public
                         .to_lowercase()
@@ -1060,13 +1235,32 @@ fn gather(
                 a.private_names.push(n);
             }
         }
+        // The answer is the whole list: a name left out of it is removed.
+        if review_names {
+            if a.private_names == had_names {
+                a.private_names.clear();
+            } else {
+                a.private_names_replace = true;
+            }
+        }
     }
+    let had_refs = match existing.map(|c| c.rules.tracker_refs) {
+        Some(config::TrackerRefs::Allow) => "allow",
+        _ => "forbid",
+    };
     a.tracker_refs = match (&args.tracker_refs, fresh) {
         (Some(t), _) => Some(t.clone()),
         (None, true) => Some(ui.line(
             "Bare tracker numbers like #12 in public commits (forbid, allow)",
             "forbid",
         )?),
+        (None, false) if ui.interactive => {
+            let t = ui.line(
+                "Bare tracker numbers like #12 in public commits (forbid, allow)",
+                had_refs,
+            )?;
+            (t != had_refs).then_some(t)
+        }
         _ => None,
     };
     if let Some(t) = &a.tracker_refs
@@ -1083,6 +1277,27 @@ fn gather(
         .keys()
         .filter(|n| presets::get(n).is_some())
         .collect();
+    // `[agents] files = []` turns them off; a list of names is left to the file.
+    let had_files = existing.map(|c| c.agents_table.files.clone());
+    if !fresh
+        && !a.no_agent_files
+        && !with_files.is_empty()
+        && ui.interactive
+        && let Some(files) = had_files
+        && files.as_ref().is_none_or(|f| f.is_empty())
+    {
+        let had_on = files.is_none();
+        let list: Vec<&str> = with_files.iter().map(|s| s.as_str()).collect();
+        let on = ui.confirm(
+            &format!(
+                "AGENTS.md is always written. Also write the tool-specific files for {}?",
+                list.join(", ")
+            ),
+            had_on,
+        )?;
+        a.no_agent_files = had_on && !on;
+        a.agent_files_on = !had_on && on;
+    }
     if fresh && !a.no_agent_files && !with_files.is_empty() && ui.interactive {
         let list: Vec<&str> = with_files.iter().map(|s| s.as_str()).collect();
         a.no_agent_files = !ui.confirm(
@@ -1230,11 +1445,18 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
         set(t, "upstream_push", p.as_str().into());
     }
     set(t, "trunk", a.trunk.as_str().into());
-    if let Some(r) = &a.release_lines {
-        set(t, "release_lines", r.as_str().into());
-    }
-    if let Some(r) = &a.release_pointer {
-        set(t, "release_pointer", r.as_str().into());
+    // An empty answer removes the key a re-run found.
+    for (key, value) in [
+        ("release_lines", &a.release_lines),
+        ("release_pointer", &a.release_pointer),
+    ] {
+        match value.as_deref() {
+            Some("") => {
+                t.remove(key);
+            }
+            Some(v) => set(t, key, v.into()),
+            None => {}
+        }
     }
     if let Some(globs) = &a.protected {
         let mut list = toml_edit::Array::new();
@@ -1298,6 +1520,7 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
 
     if fresh
         || !a.private_names.is_empty()
+        || a.private_names_replace
         || !a.forbid_patterns.is_empty()
         || a.tracker_refs.is_some()
     {
@@ -1319,6 +1542,9 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
             set(t, "forbid_patterns", strings(&a.forbid_patterns));
             set(t, "forbid_paths", strings(&config::default_forbid_paths()));
             set(t, "warn_paths", strings(&[]));
+        } else if a.private_names_replace {
+            set(t, "private_names", strings(&a.private_names));
+            extend(t, "forbid_patterns", &a.forbid_patterns);
         } else {
             extend(t, "private_names", &a.private_names);
             extend(t, "forbid_patterns", &a.forbid_patterns);
@@ -1341,6 +1567,14 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
             "Which agents get a tool-specific instruction file beside AGENTS.md.",
         );
         set(t, "files", strings(&[]));
+    }
+    if a.agent_files_on
+        && let Some(t) = doc.get_mut("agents").and_then(Item::as_table_mut)
+    {
+        t.remove("files");
+        if t.is_empty() {
+            doc.remove("agents");
+        }
     }
 }
 
@@ -1607,7 +1841,13 @@ pub fn run(args: InitArgs) -> Result<()> {
         None => match &existing {
             Some(c) => {
                 let (_, t) = c.tree(args.tree.as_deref())?;
-                t.upstream.clone()
+                ui.parsed("Public repository URL", &t.upstream, |s| {
+                    if s.is_empty() {
+                        bail!("a URL is required")
+                    } else {
+                        Ok(s.to_string())
+                    }
+                })?
             }
             None => ui.parsed("Public repository URL", "", |s| {
                 if s.is_empty() {
@@ -1619,7 +1859,12 @@ pub fn run(args: InitArgs) -> Result<()> {
         },
     };
 
-    let url = if existing.is_none() {
+    // A new URL (a re-run's answer included) is checked for SSH and HTTPS.
+    let had_url = existing
+        .as_ref()
+        .and_then(|c| c.tree(args.tree.as_deref()).ok())
+        .map(|(_, t)| t.upstream.clone());
+    let url = if had_url.as_deref() != Some(url.as_str()) {
         choose_transport(&ui, &root, url)?
     } else {
         url
@@ -1956,6 +2201,23 @@ pub fn regenerate(repo: &Repo) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rerun_changes_only_what_the_answer_changes() {
+        use super::{changed, effective};
+        let s = |x: &str| Some(x.to_string());
+        // A fresh link takes the answer.
+        assert_eq!(changed(false, None, s("main")), s("main"));
+        assert_eq!(changed(false, None, None), None);
+        // A re-run leaves an unchanged value alone, sets a new one, and removes one.
+        assert_eq!(changed(true, Some("main"), s("main")), None);
+        assert_eq!(changed(true, Some("main"), s("stable")), s("stable"));
+        assert_eq!(changed(true, Some("main"), None), s(""));
+        assert_eq!(changed(true, None, None), None);
+        assert_eq!(effective(Some("main"), &None), s("main"));
+        assert_eq!(effective(Some("main"), &s("")), None);
+        assert_eq!(effective(None, &s("stable")), s("stable"));
+    }
+
     #[test]
     fn github_urls_have_an_https_and_an_ssh_form() {
         for url in [

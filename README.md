@@ -85,8 +85,12 @@ curtain init --private-url git@github.com:acme/widget-internal.git
 In a terminal `init` is a wizard: direction, the public tree, the people, the agents and
 their attribution policies, the rules, the agent files, then a review that shows
 `curtain.toml` as a diff and the list of files before anything is written. Run again in a
-linked repository, it offers the current values and changes only what you answer
-differently; comments, key order and unknown keys are kept.
+linked repository, it walks through the same questions with each current value as the
+proposed answer, so Enter keeps it and nothing has to be remembered as a flag. It lists
+the people and asks each listed agent's policy before offering to add more; the answer to
+private names is the whole list. Only what you answer differently changes; comments, key
+order and unknown keys are kept. With `--yes`, or without a terminal, a re-run keeps every
+current value and applies only the flags given.
 
 For a GitHub repository, `init` asks whether to reach it over SSH or HTTPS and proposes the one
 that works with this machine's keys and credentials; git is never left asking for a password.
