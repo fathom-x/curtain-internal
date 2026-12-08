@@ -26,6 +26,7 @@ mod verify;
 use anyhow::{Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use config::Repo;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -104,10 +105,12 @@ enum Cmd {
     /// Run by the generated workflows
     #[command(subcommand)]
     Ci(CiCmd),
-    /// Keep the staging branches and the public repository in step (run by the sync workflow)
+    /// Keep the staging branches and the public repository in step. Alone, in a terminal:
+    /// show what each branch needs and ask what to do; the subcommands are the sync
+    /// workflow's steps
     Sync {
         #[command(subcommand)]
-        mode: SyncCmd,
+        mode: Option<SyncCmd>,
         #[arg(long, value_name = "NAME", global = true)]
         tree: Option<String>,
     },
@@ -324,15 +327,20 @@ fn run() -> Result<()> {
         Cmd::Hook(HookCmd::PrePush { remote, .. }) => hooks::pre_push(&Repo::open()?, &remote),
         Cmd::Ci(CiCmd::Gate { pr }) => ci::gate(&Repo::open()?, pr),
         Cmd::Ci(CiCmd::Land { pr }) => ci::land(&Repo::open()?, pr),
-        Cmd::Sync { mode, tree } => sync::run(
-            &Repo::open()?,
-            tree.as_deref(),
-            match mode {
-                SyncCmd::Plan => sync::Mode::Plan,
-                SyncCmd::Mirror { pointer } => sync::Mode::Mirror { pointer },
-                SyncCmd::Publish { identity_only } => sync::Mode::Publish { identity_only },
-            },
-        ),
+        Cmd::Sync { mode, tree } => {
+            let repo = Repo::open()?;
+            let mode = match mode {
+                Some(SyncCmd::Plan) => sync::Mode::Plan,
+                Some(SyncCmd::Mirror { pointer }) => sync::Mode::Mirror { pointer },
+                Some(SyncCmd::Publish { identity_only }) => sync::Mode::Publish { identity_only },
+                // Without a terminal there is nobody to ask: show the plan and change nothing.
+                None if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() => {
+                    return sync::interactive(&repo, tree.as_deref());
+                }
+                None => sync::Mode::Plan,
+            };
+            sync::run(&repo, tree.as_deref(), mode)
+        }
     }
 }
 

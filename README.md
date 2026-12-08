@@ -157,7 +157,8 @@ curtain check                        # what the gate will say
 | `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
 | `curtain release <ref>` | Move the public release branch to a signed, published commit of the trunk |
 | `curtain pin [VERSION]` | Pin the Curtain release, with its checksums |
-| `curtain hook ...`, `curtain ci ...`, `curtain sync ...` | Run by the hooks and the workflows |
+| `curtain sync` | Show what each staging branch and its public branch need, then ask: fast-forward a staging branch to what landed publicly, move the pointer, publish (proposed as no; the sync workflow publishes). Without a terminal it shows the plan and changes nothing |
+| `curtain hook ...`, `curtain ci ...`, `curtain sync plan\|mirror\|publish` | Run by the hooks and the workflows |
 
 The generated `Curtain land` workflow lands a pull request into a staging branch as a
 fast-forward when a maintainer dispatches it; the merge button is never used, because every

@@ -252,6 +252,134 @@ fn publish(repo: &Repo, tree: &Tree, rows: &[Row], identity_only: bool) -> Resul
     Ok(failed)
 }
 
+/// A yes/no question on the terminal.
+fn ask(question: &str, proposed: bool) -> Result<bool> {
+    use std::io::{BufRead, Write};
+    loop {
+        eprint!(
+            "{question} (yes/no) [{}]: ",
+            if proposed { "yes" } else { "no" }
+        );
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        if std::io::stdin().lock().read_line(&mut answer)? == 0 {
+            bail!("no answer (end of input)");
+        }
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "" => return Ok(proposed),
+            "yes" | "y" => return Ok(true),
+            "no" | "n" => return Ok(false),
+            _ => eprintln!("  answer yes or no"),
+        }
+    }
+}
+
+/// How many commits `to` has that `from` lacks.
+fn ahead(dir: &Path, from: Option<&str>, to: &str) -> String {
+    let range = match from {
+        Some(f) => format!("{f}..{to}"),
+        None => to.to_string(),
+    };
+    match git::try_git(dir, ["rev-list", "--count", &range]).as_deref() {
+        Some("1") => "1 commit".into(),
+        Some(n) => format!("{n} commits"),
+        None => "commits".into(),
+    }
+}
+
+/// `curtain sync` in a terminal: shows the plan, then asks about each branch that needs
+/// something, and about the pointer. Publishing is proposed as no: the sync workflow is
+/// the usual publisher, with the publish key.
+pub fn interactive(repo: &Repo, tree_name: Option<&str>) -> Result<()> {
+    let trees: Vec<&Tree> = match tree_name {
+        Some(n) => vec![repo.config.tree(Some(n))?.1],
+        None => repo.config.tree.values().collect(),
+    };
+    let mut diverged = false;
+    let mut failed = false;
+    for tree in trees {
+        crate::setup::checkout(repo, tree)?;
+        let dir = repo.tree_path(tree);
+        let prefix = tree.prefix();
+        let rows = plan(tree, &dir);
+        show(tree, &rows);
+        diverged |= rows.iter().any(|r| r.action == Action::Diverged);
+
+        let mut to_mirror = vec![];
+        for r in rows.iter().filter(|r| r.action == Action::Mirror) {
+            let public = r.public.as_deref().expect("mirror has a public side");
+            if ask(
+                &format!(
+                    "The public {b} has {n} that {prefix}{b} lacks. Fast-forward {prefix}{b} \
+                     to it?",
+                    b = r.branch,
+                    n = ahead(&dir, r.staging.as_deref(), public)
+                ),
+                true,
+            )? {
+                to_mirror.push(r.clone());
+            }
+        }
+        mirror(tree, &dir, &to_mirror)?;
+
+        // The pointer follows the staging trunk, mirrored or landed.
+        fetch(&dir)?;
+        let have = crate::check::pointer(repo, tree, "HEAD");
+        let want = git::rev(&dir, &format!("origin/{prefix}{}", tree.trunk));
+        if let Some(want) = &want
+            && have.as_deref() != Some(want.as_str())
+            && have
+                .as_deref()
+                .is_none_or(|h| git::is_ancestor(&dir, h, want))
+        {
+            let branch = git::try_git(&repo.root, ["symbolic-ref", "--short", "HEAD"])
+                .unwrap_or_else(|| "HEAD".into());
+            if ask(
+                &format!(
+                    "{prefix}{t} is {n} ahead of the {path}/ pointer. Commit the pointer move \
+                     on {branch} and push it?",
+                    t = tree.trunk,
+                    n = ahead(&dir, have.as_deref(), want),
+                    path = tree.path
+                ),
+                true,
+            )? {
+                move_pointer(repo, tree)?;
+            }
+        }
+
+        let mut to_publish = vec![];
+        for r in rows.iter().filter(|r| r.action == Action::Publish) {
+            let staging = r.staging.as_deref().expect("publish has a staging side");
+            if ask(
+                &format!(
+                    "{prefix}{b} has {n} the public {b} lacks. Check them and publish to {url}? \
+                     (the sync workflow does this with the publish key)",
+                    b = r.branch,
+                    n = ahead(&dir, r.public.as_deref(), staging),
+                    url = tree.push_url()
+                ),
+                false,
+            )? {
+                to_publish.push(r.clone());
+            }
+        }
+        if !to_publish.is_empty() {
+            failed |= publish(repo, tree, &to_publish, false)?;
+        }
+        if rows.iter().all(|r| r.action == Action::Same) && want.as_deref() == have.as_deref() {
+            println!("{}: in step, nothing to do", tree.path);
+        }
+    }
+    if diverged {
+        bail!("a staging branch and its public branch have diverged");
+    }
+    if failed {
+        bail!("a branch was not published");
+    }
+    Ok(())
+}
+
 pub enum Mode {
     Plan,
     Mirror { pointer: bool },
