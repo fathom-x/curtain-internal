@@ -1,6 +1,6 @@
 //! Files Curtain writes into the private repository besides the config and the agent files:
 //! the installer that fetches the pinned release, and the four GitHub workflows.
-use crate::config::{Config, SOURCE_REPO};
+use crate::config::{Approval, Config, SOURCE_REPO};
 
 pub const INSTALL_PATH: &str = ".curtain/install.sh";
 
@@ -85,8 +85,16 @@ pub fn workflows(config: &Config) -> Vec<(String, String)> {
     let fill = |s: &str| s.replace("@PREFIXES@", &prefixes.join(", "));
     vec![
         (".github/workflows/curtain-gate.yml".into(), fill(GATE)),
-        (".github/workflows/curtain-land.yml".into(), fill(LAND)),
-        (".github/workflows/curtain-sync.yml".into(), fill(SYNC)),
+        (
+            ".github/workflows/curtain-land.yml".into(),
+            fill(LAND).replace("@APPROVAL@", land_approval(config.land.approval)),
+        ),
+        (
+            ".github/workflows/curtain-sync.yml".into(),
+            fill(SYNC)
+                .replace("@WHEN@", sync_when(config.sync.cron()))
+                .replace("@SCHEDULE@", &sync_schedule(config.sync.cron())),
+        ),
         (
             ".github/workflows/curtain-pr-check.yml".into(),
             fill(PR_CHECK),
@@ -96,6 +104,58 @@ pub fn workflows(config: &Config) -> Vec<(String, String)> {
             fill(RELEASE),
         ),
     ]
+}
+
+/// The land workflow's comment on what counts as approval (`[land] approval`).
+fn land_approval(a: Approval) -> &'static str {
+    match a {
+        Approval::Review => {
+            "# It refuses unless the pull request is approved by a review ([land] approval = \"review\"
+\
+             # in curtain.toml), open, not a draft, targets a staging trunk or release line, has the
+\
+             # `curtain-gate` status and every other check green on its head, and its head contains
+\
+             # the base."
+        }
+        Approval::Dispatch => {
+            "# The maintainer who dispatches it is the approval ([land] approval = \"dispatch\" in
+\
+             # curtain.toml): it refuses unless the dispatching account has the admin or maintain
+\
+             # role (write access, enough to dispatch a workflow, is not enough), and refuses a pull
+\
+             # request with a review that requests changes. It also refuses unless the pull request
+\
+             # is open, not a draft, targets a staging trunk or release line, has the `curtain-gate`
+\
+             # status and every other check green on its head, and its head contains the base."
+        }
+    }
+}
+
+/// The sync workflow's comment on when it runs (`[sync] schedule`).
+fn sync_when(cron: Option<&str>) -> &'static str {
+    match cron {
+        Some(_) => {
+            "default branch. It also runs on a schedule ([sync] schedule in curtain.toml), so that
+\
+             # what landed publicly first is mirrored without anyone asking."
+        }
+        None => {
+            "default branch. It has no schedule ([sync] schedule = \"manual\" in curtain.toml): what
+\
+             # landed publicly first is mirrored at the next land or dispatch."
+        }
+    }
+}
+
+/// The sync workflow's `schedule` trigger, or nothing.
+fn sync_schedule(cron: Option<&str>) -> String {
+    match cron {
+        Some(c) => format!("  schedule:\n    - cron: \"{}\"\n", c.trim()),
+        None => String::new(),
+    }
 }
 
 const GATE: &str = r#"name: Curtain gate
@@ -183,9 +243,7 @@ const LAND: &str = r#"name: Curtain land
 # pushes with CURTAIN_STAGING_KEY: a deploy key of this repository with write access, stored
 # as a secret of the `curtain-staging` environment, which only the default branch can use.
 #
-# It refuses unless the pull request is open, not a draft, approved, targets a staging trunk
-# or release line, has the `curtain-gate` status and every other check green on its head,
-# and its head contains the base.
+@APPROVAL@
 #
 # An agent session never dispatches this: landing is a maintainer's decision.
 
@@ -260,8 +318,7 @@ const SYNC: &str = r#"name: Curtain sync
 #   pointer  the default branch's pointer follows the staging trunk, as one commit.
 #
 # The land workflow starts it after every land, and it can be dispatched by hand on the
-# default branch. It also runs on a schedule, so that what landed publicly first is mirrored
-# without anyone asking.
+# @WHEN@
 #
 # The mirror and the pointer push with CURTAIN_STAGING_KEY, the same deploy key of this
 # repository the land workflow uses (`curtain-staging` environment). If the default branch
@@ -275,9 +332,7 @@ const SYNC: &str = r#"name: Curtain sync
 # these settings.
 
 on:
-  schedule:
-    - cron: "7-59/10 * * * *"
-  workflow_dispatch:
+@SCHEDULE@  workflow_dispatch:
     inputs:
       identity_only:
         description: "Publish with the identity rules only (a maintainer has read and accepted the content findings of the last run)"

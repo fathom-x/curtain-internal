@@ -35,6 +35,91 @@ pub struct Config {
     pub signing: Signing,
     #[serde(default, rename = "agents")]
     pub agents_table: AgentFiles,
+    #[serde(default)]
+    pub land: Land,
+    #[serde(default)]
+    pub sync: SyncSettings,
+}
+
+/// What lets the land workflow move a staging mainline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Approval {
+    /// The pull request needs an approving review (GitHub's review decision APPROVED).
+    #[default]
+    Review,
+    /// The maintainer who dispatches the land workflow is the approval: the dispatching
+    /// account needs the admin or maintain role. A review requesting changes still blocks.
+    Dispatch,
+}
+
+impl Approval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Approval::Review => "review",
+            Approval::Dispatch => "dispatch",
+        }
+    }
+}
+
+impl std::str::FromStr for Approval {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "review" => Ok(Approval::Review),
+            "dispatch" => Ok(Approval::Dispatch),
+            other => bail!("approval is review or dispatch, not {other:?}"),
+        }
+    }
+}
+
+/// `[land]`: how a pull request into a staging mainline is approved.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Land {
+    #[serde(default)]
+    pub approval: Approval,
+}
+
+/// The sync workflow's schedule when `[sync] schedule` is unset: every ten minutes.
+pub const DEFAULT_SYNC_SCHEDULE: &str = "7-59/10 * * * *";
+/// The `[sync] schedule` value for no schedule: sync runs after a land, or by hand.
+pub const MANUAL_SYNC: &str = "manual";
+
+/// `[sync]`: when the sync workflow runs besides after a land and by hand.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SyncSettings {
+    pub schedule: Option<String>,
+}
+
+impl SyncSettings {
+    /// The cron expression the sync workflow runs on, or None for manual only.
+    pub fn cron(&self) -> Option<&str> {
+        match self.schedule.as_deref().map(str::trim) {
+            None => Some(DEFAULT_SYNC_SCHEDULE),
+            Some(MANUAL_SYNC) => None,
+            Some(c) => Some(c),
+        }
+    }
+}
+
+/// A five-field cron expression, as GitHub's `schedule` trigger takes it, or `manual`.
+pub fn check_schedule(s: &str) -> Result<()> {
+    let s = s.trim();
+    if s == MANUAL_SYNC {
+        return Ok(());
+    }
+    let fields: Vec<&str> = s.split_whitespace().collect();
+    let ok = fields.len() == 5
+        && fields.iter().all(|f| {
+            f.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "*/,-".contains(c))
+        });
+    if !ok {
+        bail!(
+            "a sync schedule is a five-field cron expression, such as \"7-59/10 * * * *\", or {MANUAL_SYNC:?}, not {s:?}"
+        );
+    }
+    Ok(())
 }
 
 /// `[agents] files`: which agents get a tool-specific instruction file beside AGENTS.md.
@@ -330,6 +415,9 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if let Some(s) = &self.sync.schedule {
+            check_schedule(s).map_err(|e| anyhow!("{FILE}: [sync] schedule: {e}"))?;
+        }
         if self.version != 1 {
             bail!(
                 "{FILE}: version = {} is not supported by this curtain (it reads version 1)",
@@ -601,6 +689,23 @@ pub fn install_hint(version: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sync_schedule_is_cron_or_manual() {
+        use super::{SyncSettings, check_schedule};
+        for ok in ["7-59/10 * * * *", "17 * * * *", "0 6 * * MON-FRI", "manual"] {
+            assert!(check_schedule(ok).is_ok(), "{ok}");
+        }
+        for bad in ["hourly", "* * * *", "0 6 * * * *", "0 6 * * 1;rm"] {
+            assert!(check_schedule(bad).is_err(), "{bad}");
+        }
+        let at = |s: Option<&str>| SyncSettings {
+            schedule: s.map(String::from),
+        };
+        assert_eq!(at(None).cron(), Some("7-59/10 * * * *"));
+        assert_eq!(at(Some("manual")).cron(), None);
+        assert_eq!(at(Some("17 * * * *")).cron(), Some("17 * * * *"));
+    }
+
     use super::*;
 
     const BASE: &str = r#"

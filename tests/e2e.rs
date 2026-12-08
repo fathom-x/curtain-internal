@@ -201,6 +201,51 @@ fn init_links_a_private_repository_and_is_safe_to_rerun() {
 }
 
 #[test]
+fn init_sets_how_changes_land_and_when_sync_runs() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(r#"curtain init --public "$ROOT/widget.git" --trunk main --human "{ADA}" --yes"#),
+    )
+    .assert_ok();
+    // The defaults: an approving review, and a sync every ten minutes.
+    let toml = w.read("priv/curtain.toml");
+    assert!(toml.contains("approval = \"review\""), "{toml}");
+    assert!(toml.contains("schedule = \"7-59/10 * * * *\""), "{toml}");
+    assert!(
+        w.read("priv/.github/workflows/curtain-sync.yml")
+            .contains("cron: \"7-59/10 * * * *\"")
+    );
+    assert!(
+        w.read("priv/.github/workflows/curtain-land.yml")
+            .contains("approved by a review")
+    );
+    // A re-run changes them with flags, and the workflows follow.
+    w.sh(
+        "priv",
+        "curtain init --yes --land-approval dispatch --sync-schedule manual",
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    assert!(
+        toml.contains("approval = \"dispatch\"") && toml.contains("schedule = \"manual\""),
+        "{toml}"
+    );
+    let sync = w.read("priv/.github/workflows/curtain-sync.yml");
+    assert!(
+        !sync.contains("schedule:") && sync.contains("workflow_dispatch:"),
+        "{sync}"
+    );
+    assert!(
+        w.read("priv/.github/workflows/curtain-land.yml")
+            .contains("admin or maintain")
+    );
+    // An expression that is not cron is refused before anything is written.
+    w.sh("priv", "curtain init --yes --sync-schedule hourly")
+        .assert_fails("five-field cron");
+}
+
+#[test]
 fn init_protects_the_mainlines_and_names_them_for_the_ruleset() {
     let w = World::new();
     w.sh(
