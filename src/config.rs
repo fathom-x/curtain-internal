@@ -588,6 +588,11 @@ impl Repo {
     }
 }
 
+/// SOURCE_REPO as `gh --repo` takes it: `github.com/<owner>/<name>`.
+pub fn source_repo_for_gh() -> &'static str {
+    SOURCE_REPO.trim_start_matches("https://")
+}
+
 pub fn install_hint(version: &str) -> String {
     format!(
         "sh .curtain/install.sh   (or: cargo install --git {SOURCE_REPO} --tag v{version} --locked)"
