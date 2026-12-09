@@ -1126,6 +1126,57 @@ fn config_set_changes_one_setting_checks_it_and_refreshes_the_header() {
 }
 
 #[test]
+fn tag_mirrors_the_public_trunk_and_tags_it_through_the_api() {
+    let w = World::linked("");
+    w.sh(
+        ".",
+        r#"mkdir -p bin && cat > bin/gh <<EOF
+#!/bin/sh
+echo "\$*" >> "$ROOT/gh.log"
+EOF
+           chmod +x bin/gh"#,
+    )
+    .assert_ok();
+    // A change merged publicly first: the staging trunk is behind.
+    w.sh(
+        "seed",
+        r#"echo fix > fix.txt && git add fix.txt && git commit -qm "Public fix" && git push -q origin main"#,
+    )
+    .assert_ok();
+    let env = "GITHUB_REPOSITORY=acme/widget-internal PATH=\"$ROOT/bin:$PATH\"";
+    w.sh("priv", &format!("{env} curtain tag nope"))
+        .assert_fails("not a version");
+    w.sh("priv", &format!("{env} curtain tag 1.0.0 --dry-run"))
+        .assert_ok()
+        .has("would fast-forward internal/main")
+        .has("would tag v1.0.0");
+    w.sh(
+        "priv",
+        r#"test "$(git ls-remote origin refs/heads/internal/main | cut -f1)" != "$(git -C "$ROOT/seed" rev-parse HEAD)" && test ! -e "$ROOT/gh.log""#,
+    )
+    .assert_ok();
+    w.sh("priv", &format!("{env} curtain tag 1.0.0"))
+        .assert_ok()
+        .has("mirrored: internal/main")
+        .has("tagged v1.0.0");
+    w.sh(
+        "priv",
+        r#"head=$(git -C "$ROOT/seed" rev-parse HEAD)
+           test "$(git ls-remote origin refs/heads/internal/main | cut -f1)" = "$head"
+           grep -q "api repos/acme/widget-internal/git/refs -f ref=refs/tags/v1.0.0 -f sha=$head" "$ROOT/gh.log""#,
+    )
+    .assert_ok();
+    // A tag that exists is never moved.
+    w.sh(
+        "seed",
+        r#"git push -q "$ROOT/widget-internal.git" HEAD:refs/tags/v2.0.0"#,
+    )
+    .assert_ok();
+    w.sh("priv", &format!("{env} curtain tag v2.0.0"))
+        .assert_fails("already has v2.0.0");
+}
+
+#[test]
 fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     let w = World::new();
     w.sh(".", "git init -q --bare empty.git").assert_ok();

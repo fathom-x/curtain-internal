@@ -67,7 +67,7 @@ for x86_64 and arm64, with a `SHA256SUMS` file. They are published on
 public, so no login is needed:
 
 ```sh
-version=v0.1.3
+version=v0.1.4
 target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 base=https://github.com/fathom-x/curtain-internal/releases/download/$version
 curl -fsSLO "$base/curtain-$target" -O "$base/SHA256SUMS"
@@ -101,8 +101,12 @@ that repository only; a workflow's own `GITHUB_TOKEN` cannot read another privat
 
 A maintainer cuts a release by pushing a tag `v<version>` that matches `Cargo.toml`; the
 `Release binaries` workflow builds and publishes it in the repository the tag is pushed to.
-The public releases come from the same tag pushed to `fathom-x/curtain-internal`, whose
-staging trunk carries this tree, workflow included. Dispatching that workflow by hand builds
+The public releases come from the same tag in `fathom-x/curtain-internal`, whose staging
+trunk carries this tree, workflow included: run `curtain tag <version>` there. It
+fast-forwards the staging trunk to the public one when that is ahead, checks the version in
+`Cargo.toml`, and creates the tag through the GitHub API (the pre-push hook pushes staging
+branches only). Write access is enough. Once a ruleset limits the staging trunk to the
+deploy key, it asks for the sync workflow to mirror the trunk first. Dispatching that workflow by hand builds
 the same files as workflow artifacts and publishes nothing.
 
 ## Link a repository
@@ -176,6 +180,7 @@ curtain check                        # what the gate will say
 | `curtain verify <ref>` | Is the commit being tagged or deployed signed by a listed person? |
 | `curtain status` | Identity, hooks, and how staging and public compare |
 | `curtain config get\|set\|unset KEY [VALUE]` | Read or change one setting of `curtain.toml`, then regenerate the generated files |
+| `curtain tag <version> [--dry-run]` | Tag the public trunk in this repository for its release workflow, after mirroring it to the staging trunk |
 | `curtain agents` | Regenerate `AGENTS.md` and the other generated files |
 | `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
 | `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |

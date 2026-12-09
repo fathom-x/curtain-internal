@@ -22,6 +22,7 @@ mod setup;
 mod signing;
 mod status;
 mod sync;
+mod tag;
 mod update;
 mod verify;
 
@@ -113,6 +114,17 @@ enum Cmd {
     /// Read or change one setting of curtain.toml, then regenerate the files that come from it
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// Tag a release of the public tree in this repository, so its release workflow builds it:
+    /// fast-forwards the staging trunk to the public trunk if needed, then tags that commit
+    Tag {
+        /// The version to tag (1.2.3 or v1.2.3)
+        version: String,
+        #[arg(long, value_name = "NAME")]
+        tree: Option<String>,
+        /// Check everything and change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Run by the git hooks of a public tree
     #[command(subcommand)]
     Hook(HookCmd),
@@ -330,6 +342,11 @@ fn run() -> Result<()> {
         Cmd::Config(ConfigCmd::Get { key }) => settings::get(&key),
         Cmd::Config(ConfigCmd::Set { key, value }) => settings::set(&key, Some(&value)),
         Cmd::Config(ConfigCmd::Unset { key }) => settings::set(&key, None),
+        Cmd::Tag {
+            version,
+            tree,
+            dry_run,
+        } => tag::run(&Repo::open()?, tree.as_deref(), &version, dry_run),
         Cmd::Setup { identity } => setup::run(&Repo::open()?, identity.as_deref()),
         Cmd::Start { topic, tree } => hooks::start(&Repo::open()?, tree.as_deref(), &topic),
         Cmd::Check(args) => check_cmd(&Repo::open()?, args),
