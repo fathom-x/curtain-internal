@@ -126,7 +126,7 @@ pub fn show(tree: &Tree, rows: &[Row]) {
     }
 }
 
-fn mirror(tree: &Tree, dir: &Path, rows: &[Row]) -> Result<()> {
+pub fn mirror(tree: &Tree, dir: &Path, rows: &[Row]) -> Result<()> {
     let prefix = tree.prefix();
     for r in rows.iter().filter(|r| r.action == Action::Mirror) {
         let public = r.public.as_deref().expect("mirror has a public side");
