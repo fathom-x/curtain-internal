@@ -61,6 +61,19 @@ pub struct InitArgs {
     /// When the sync workflow runs besides after a land: a cron expression, or manual
     #[arg(long, value_name = "CRON|manual")]
     pub sync_schedule: Option<String>,
+    /// Deploy keys that exist already: the environment of the private repository holding the
+    /// staging key (default curtain-staging)
+    #[arg(long, value_name = "NAME")]
+    pub staging_environment: Option<String>,
+    /// The secret holding the staging key's private half (default CURTAIN_STAGING_KEY)
+    #[arg(long, value_name = "NAME")]
+    pub staging_secret: Option<String>,
+    /// The environment holding the publish key (default curtain-publish)
+    #[arg(long, value_name = "NAME")]
+    pub publish_environment: Option<String>,
+    /// The secret holding the publish key's private half (default CURTAIN_PUBLISH_KEY)
+    #[arg(long, value_name = "NAME")]
+    pub publish_secret: Option<String>,
     /// A person and their public identity: "Name <email>" or key="Name <email>"
     #[arg(long = "human", value_name = "IDENTITY")]
     pub humans: Vec<String>,
@@ -285,6 +298,7 @@ struct Answers {
     upstream_push: Option<String>,
     land_approval: Option<Approval>,
     sync_schedule: Option<String>,
+    keys: Option<config::Keys>,
     humans: BTreeMap<String, Human>,
     agents: BTreeMap<String, AgentEntry>,
     unlisted: Option<Policy>,
@@ -848,6 +862,73 @@ fn gather(
     let means = |s: &str| (s != config::MANUAL_SYNC).then(|| s.to_string());
     // The same meaning keeps the key as written, or absent.
     a.sync_schedule = (existing.is_none() || means(&schedule) != had_cron).then_some(schedule);
+
+    // The deploy keys: the ones `curtain admin` makes, or keys that exist already.
+    let had_keys = existing.map(|c| c.keys.clone()).unwrap_or_default();
+    let flags = [
+        &args.staging_environment,
+        &args.staging_secret,
+        &args.publish_environment,
+        &args.publish_secret,
+    ];
+    let keys = if flags.iter().any(|f| f.is_some()) {
+        let pick = |f: &Option<String>, had: &str| f.clone().unwrap_or_else(|| had.to_string());
+        config::Keys {
+            staging_environment: pick(&args.staging_environment, &had_keys.staging_environment),
+            staging_secret: pick(&args.staging_secret, &had_keys.staging_secret),
+            publish_environment: pick(&args.publish_environment, &had_keys.publish_environment),
+            publish_secret: pick(&args.publish_secret, &had_keys.publish_secret),
+        }
+    } else {
+        let options = [
+            format!(
+                "curtain admin makes them: secrets {} and {} in the {} and {} environments \
+                 (recommended)",
+                config::DEFAULT_STAGING_SECRET,
+                config::DEFAULT_PUBLISH_SECRET,
+                config::DEFAULT_STAGING_ENVIRONMENT,
+                config::DEFAULT_PUBLISH_ENVIRONMENT
+            ),
+            "They exist already: name their environments and secrets".to_string(),
+        ];
+        let custom = had_keys != config::Keys::default();
+        match ui.choose(
+            "The land and sync workflows push with two deploy keys, kept as secrets of this \
+             repository's environments. Where are they?",
+            &options,
+            usize::from(custom),
+        )? {
+            0 => config::Keys::default(),
+            _ => {
+                let env = |q: &str, had: &str| {
+                    ui.parsed(q, had, |s| {
+                        config::check_environment(s.trim())?;
+                        Ok(s.trim().to_string())
+                    })
+                };
+                let secret = |q: &str, had: &str| {
+                    ui.parsed(q, had, |s| {
+                        config::check_secret(s.trim())?;
+                        Ok(s.trim().to_string())
+                    })
+                };
+                config::Keys {
+                    staging_environment: env(
+                        "Environment of the staging key (pushes the staging branches)",
+                        &had_keys.staging_environment,
+                    )?,
+                    staging_secret: secret("Secret of the staging key", &had_keys.staging_secret)?,
+                    publish_environment: env(
+                        "Environment of the publish key (pushes the public repository)",
+                        &had_keys.publish_environment,
+                    )?,
+                    publish_secret: secret("Secret of the publish key", &had_keys.publish_secret)?,
+                }
+            }
+        }
+    };
+    keys.validate().context("the deploy keys")?;
+    a.keys = (keys != had_keys).then_some(keys);
 
     // 3. People.
     ui.step(3, "People: who may appear in public history");
@@ -1566,6 +1647,28 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
         set(t, "schedule", sc.as_str().into());
     }
 
+    if let Some(k) = &a.keys {
+        let t = table(
+            doc,
+            &["keys"],
+            "Where the land and sync workflows find their deploy keys: the environment of this\n\
+             repository each private key is a secret of, and the secret's name. `curtain admin`\n\
+             makes keys under these names, or keeps keys that exist already.",
+        );
+        set(
+            t,
+            "staging_environment",
+            k.staging_environment.as_str().into(),
+        );
+        set(t, "staging_secret", k.staging_secret.as_str().into());
+        set(
+            t,
+            "publish_environment",
+            k.publish_environment.as_str().into(),
+        );
+        set(t, "publish_secret", k.publish_secret.as_str().into());
+    }
+
     let mut first = !doc.as_table().contains_key("contributors");
     let mut comment = || {
         let c = if first {
@@ -2267,9 +2370,11 @@ pub fn run(args: InitArgs) -> Result<()> {
          blocks force pushes and deletions, requires the `curtain-gate` status and lets only \
          deploy keys bypass it (which also keeps the merge button disabled). Leave the rest of \
          {prefix}* out of it: those are topic branches.{release} It also creates the \
-         `curtain-staging` and `curtain-publish` environments, limited to the default branch, \
-         and the two deploy keys stored in them. Run it again after the first sync.",
-            tree.ruleset_targets().join(", ")
+         `{}` and `{}` environments, limited to the default branch, and the two deploy keys \
+         stored in them, or keeps keys that exist already. Run it again after the first sync.",
+            tree.ruleset_targets().join(", "),
+            repo.config.keys.staging_environment,
+            repo.config.keys.publish_environment
         ));
     }
     step("Turn publishing on: curtain admin --publish".into());

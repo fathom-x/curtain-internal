@@ -41,6 +41,10 @@ const KEYS: &[&str] = &[
     "agents.files",
     "land.approval",
     "sync.schedule",
+    "keys.staging_environment",
+    "keys.staging_secret",
+    "keys.publish_environment",
+    "keys.publish_secret",
 ];
 
 /// The key's parts, once it is known to be settable.
