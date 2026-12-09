@@ -10,13 +10,13 @@ version = 1
 # `curtain pin` updates both.
 [curtain]
 releases = "fathom-x/curtain-internal"
-version = "0.1.2"
+version = "0.1.4"
 
 [curtain.sha256]
-aarch64-apple-darwin = "214fa38ca3e5b51cd4babe9bf81b0ea1582e8b50f46c5378384f8efad134fd2a"
-aarch64-unknown-linux-musl = "856d6399bc1ebf0e7162eb34cd6fe8bf3a6494cc7de0265b11c65ac79ec0cc80"
-x86_64-apple-darwin = "5d454a85c21a183034049e5e23c087e950d9654a0d383dcc77c7a7a9a3da89b9"
-x86_64-unknown-linux-musl = "dde1c4e8b278708321ceb312ae196787b48c90088277234a3e159c04b5082187"
+aarch64-apple-darwin = "dcffa6522be042e15820ae09736595e7d5edb572959b2e0c8638b68015d1a3a4"
+aarch64-unknown-linux-musl = "cb2448d735fb661521a308d31e5ed5dea81cc8e6d7d954cfd002af4560d4e14e"
+x86_64-apple-darwin = "3746632c66e19883fbe96e51f56742c5ffbd3141f413a8dfbb78ed418fbd369e"
+x86_64-unknown-linux-musl = "b7ee89ff5682d6686cc5e879b788795916b5b8f75d8f49795bacc2e0e1afb21b"
 
 # A public tree: a submodule whose history is staged here, under staging_prefix, and
 # published to upstream by the sync workflow.
