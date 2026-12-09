@@ -2187,19 +2187,19 @@ pub fn run(args: InitArgs) -> Result<()> {
                 "Skip it for now".to_string(),
             ];
             let apply = |dry_run: bool, yes: bool| {
-                crate::apply::run(
+                crate::admin::run(
                     &repo,
-                    crate::apply::Options {
+                    crate::admin::Options {
                         yes,
                         dry_run,
                         publish: false,
                     },
                 )
-                .map_err(|e| eprintln!("curtain apply: {e:#}"))
+                .map_err(|e| eprintln!("curtain admin: {e:#}"))
                 .is_ok()
             };
             match ui.choose(
-                "\nThe repository settings (`curtain apply`, admin rights on both repositories):",
+                "\nThe repository settings (`curtain admin`, admin rights on both repositories):",
                 &options,
                 0,
             )? {
@@ -2259,10 +2259,10 @@ pub fn run(args: InitArgs) -> Result<()> {
         })
         .unwrap_or_default();
     if applied {
-        step("Run `curtain apply` again after the first sync.".into());
+        step("Run `curtain admin` again after the first sync.".into());
     } else {
         step(format!(
-            "With admin rights on both repositories, run `curtain apply`: it shows its plan, then \
+            "With admin rights on both repositories, run `curtain admin`: it shows its plan, then \
          adds a branch ruleset targeting the staging mainlines ({}) that restricts updates, \
          blocks force pushes and deletions, requires the `curtain-gate` status and lets only \
          deploy keys bypass it (which also keeps the merge button disabled). Leave the rest of \
@@ -2272,7 +2272,7 @@ pub fn run(args: InitArgs) -> Result<()> {
             tree.ruleset_targets().join(", ")
         ));
     }
-    step("Turn publishing on: curtain apply --publish".into());
+    step("Turn publishing on: curtain admin --publish".into());
     if repo.config.curtain.sha256.is_empty() {
         step("Record the release checksums CI installs from: curtain pin".into());
     }

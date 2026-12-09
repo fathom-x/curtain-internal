@@ -3,8 +3,8 @@
 //! A private repository holds one `curtain.toml`. Each tree it names is a public repository
 //! mounted as a submodule, whose history is staged in the private repository's own branches,
 //! reviewed there, and published unchanged.
+mod admin;
 mod agents;
-mod apply;
 mod attribution;
 mod check;
 mod ci;
@@ -76,7 +76,7 @@ enum Cmd {
     /// Verify the GitHub settings curtain cannot write as files, and print the fix for each gap
     Doctor,
     /// Write those GitHub settings: rulesets, environments, deploy keys, the default branch
-    Apply {
+    Admin {
         /// Make the changes without asking
         #[arg(long)]
         yes: bool,
@@ -354,13 +354,13 @@ fn run() -> Result<()> {
         Cmd::Status { offline } => status::run(&Repo::open()?, offline),
         Cmd::Agents => init::regenerate(&Repo::open()?),
         Cmd::Doctor => doctor::run(&Repo::open()?),
-        Cmd::Apply {
+        Cmd::Admin {
             yes,
             dry_run,
             publish,
-        } => apply::run(
+        } => admin::run(
             &Repo::open()?,
-            apply::Options {
+            admin::Options {
                 yes,
                 dry_run,
                 publish,

@@ -67,7 +67,7 @@ for x86_64 and arm64, with a `SHA256SUMS` file. They are published on
 public, so no login is needed:
 
 ```sh
-version=v0.1.4
+version=v0.1.5
 target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 base=https://github.com/fathom-x/curtain-internal/releases/download/$version
 curl -fsSLO "$base/curtain-$target" -O "$base/SHA256SUMS"
@@ -160,7 +160,7 @@ Without a terminal, or with `--yes`, it takes the proposed answers and names the
 required answer it lacks. `--dry-run` shows the review and stops.
 
 `init` never commits and never pushes. It ends by printing what is left: push the staging
-trunk, then run `curtain apply` to write the GitHub settings, and `curtain apply --publish`
+trunk, then run `curtain admin` to write the GitHub settings, and `curtain admin --publish`
 to turn publishing on. `curtain doctor` checks those settings afterwards.
 
 ## Commands
@@ -183,7 +183,7 @@ curtain check                        # what the gate will say
 | `curtain tag <version> [--dry-run]` | Tag the public trunk in this repository for its release workflow, after mirroring it to the staging trunk |
 | `curtain agents` | Regenerate `AGENTS.md` and the other generated files |
 | `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
-| `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
+| `curtain admin` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
 | `curtain release <ref>` | Move the public release branch to a signed, published commit of the trunk |
 | `curtain update [VERSION] [--from OWNER/NAME]` | Move to another release: pin it, install it, regenerate the generated files |
 | `curtain pin [VERSION]` | Pin the Curtain release, with its checksums (no install) |
@@ -338,7 +338,7 @@ with `GIT_COMMITTER_DATE="$(git log -1 --format=%aI)" git commit --amend --no-ed
 
 ## Repository settings
 
-`curtain apply` writes these through the `gh` CLI, with admin rights on both repositories.
+`curtain admin` writes these through the `gh` CLI, with admin rights on both repositories.
 It reads what is there, shows a plan, asks once (`--yes` for scripts, `--dry-run` to stop
 after the plan), and changes only what differs, so it is safe to run again.
 `curtain doctor` checks the same settings read-only.
@@ -376,7 +376,7 @@ A key pair is made only when its deploy key or its secret is missing; the privat
 to `gh secret set` on standard input and is never written outside a temporary directory.
 
 GitHub accepts a ruleset on a private repository on any plan, and shows it as active, but
-enforces it only on GitHub Pro, Team or Enterprise. `apply` reads back the rules GitHub
+enforces it only on GitHub Pro, Team or Enterprise. `curtain admin` reads back the rules GitHub
 actually applies to the staging trunk and warns when there are none: upgrade the plan, or
 make the repository behind the curtain public (see below).
 
@@ -400,7 +400,7 @@ names its prefix and keeps it. To move a project to `internal/*`:
    every release line and open topic branch, from a clone of the public tree.
 2. Run `curtain config set tree.<name>.staging_prefix internal/` (or `curtain config unset`
    it), which rewrites `AGENTS.md` and the workflows. Commit and push.
-3. Run `curtain apply`: it moves the staging ruleset's targets to the new branches.
+3. Run `curtain admin`: it moves the staging ruleset's targets to the new branches.
 4. Retarget each open pull request to `internal/dev`, then delete the old `public/*`
    branches.
 5. In every clone, run `curtain setup` again: it rewires `origin`'s fetch refspec and the

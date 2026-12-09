@@ -1300,7 +1300,7 @@ echo "ssh-ed25519 AAAAstub curtain" > "$f.pub"
 "#;
 
 #[test]
-fn apply_writes_the_github_settings_after_showing_the_plan() {
+fn admin_writes_the_github_settings_after_showing_the_plan() {
     let w = World::new();
     w.sh(
         "priv",
@@ -1317,7 +1317,7 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
     }
     let env = r#"export PATH="$ROOT/stub:$PATH" GITHUB_REPOSITORY=acme/widget-internal"#;
     // The plan, and nothing written.
-    w.sh("priv", &format!("{env}; curtain apply --dry-run"))
+    w.sh("priv", &format!("{env}; curtain admin --dry-run"))
         .assert_ok()
         .has("## Will change\n\n### acme/widget-internal\n- protect internal/dev and internal/[0-9]*.x: no direct pushes, no force pushes, no deletion, the curtain-gate check must pass, only the deploy keys can bypass it (a new ruleset \"curtain staging (public)\")")
         .has("- protect main: no direct pushes, no force pushes, no deletion, only the deploy keys can bypass it (a new ruleset \"curtain release (public)\")")
@@ -1325,9 +1325,9 @@ fn apply_writes_the_github_settings_after_showing_the_plan() {
         .has("Nothing was changed: this is only the plan.");
     assert!(!w.read("gh.log").contains("-X POST"));
     // Without a terminal it wants --yes.
-    w.sh("priv", &format!("{env}; curtain apply </dev/null"))
+    w.sh("priv", &format!("{env}; curtain admin </dev/null"))
         .assert_fails("pass --yes");
-    w.sh("priv", &format!("{env}; curtain apply --yes --publish"))
+    w.sh("priv", &format!("{env}; curtain admin --yes --publish"))
         .assert_ok()
         .has("done: acme/widget: make a deploy key that can push (\"curtain publish\")")
         .has(

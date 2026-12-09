@@ -1,6 +1,6 @@
 [package]
 name = "curtain-cli"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "Keep private development and AI attribution behind the curtain: one private repository, one reviewed public history"
 repository = "https://github.com/fathom-x/curtain"
