@@ -1083,6 +1083,49 @@ EOF
 }
 
 #[test]
+fn config_set_changes_one_setting_checks_it_and_refreshes_the_header() {
+    let w = World::linked("");
+    // An older header is replaced by the current one on the next change.
+    w.sh(
+        "priv",
+        r##"awk 'NR == 1 { print "# Curtain: an old header"; print "#   curtain agents   regenerate the agent files after an edit by hand" } { print }' curtain.toml > c && mv c curtain.toml"##,
+    )
+    .assert_ok();
+    w.sh("priv", "curtain config set rules.dates_match false")
+        .assert_ok()
+        .has("set rules.dates_match");
+    let conf = w.read("priv/curtain.toml");
+    assert!(conf.starts_with("# Curtain:"), "{conf}");
+    assert!(conf.contains("do not edit it by hand"), "{conf}");
+    assert!(!conf.contains("after an edit by hand"), "{conf}");
+    assert_eq!(conf.matches("# Curtain:").count(), 1, "{conf}");
+    w.sh("priv", "curtain config get rules.dates_match")
+        .assert_ok()
+        .has("false");
+    w.sh("priv", "curtain config set curtain.releases fathom-x/curtain-internal && curtain config get curtain.releases")
+        .assert_ok()
+        .has("fathom-x/curtain-internal");
+    // Unknown keys, managed keys and values of the wrong type change nothing.
+    w.sh(
+        "priv",
+        r#"cp curtain.toml before
+           ! curtain config set rules.dates_matchx false 2>> "$ROOT/out"
+           ! curtain config set curtain.version 9.9.9 2>> "$ROOT/out"
+           ! curtain config set rules.dates_match maybe 2>> "$ROOT/out"
+           cat "$ROOT/out"; cmp curtain.toml before"#,
+    )
+    .assert_ok()
+    .has("not a curtain setting")
+    .has("curtain update")
+    .has("not changed");
+    w.sh(
+        "priv",
+        "curtain config unset rules.dates_match && ! curtain config get rules.dates_match",
+    )
+    .assert_ok();
+}
+
+#[test]
 fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     let w = World::new();
     w.sh(".", "git init -q --bare empty.git").assert_ok();

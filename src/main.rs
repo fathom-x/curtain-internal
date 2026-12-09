@@ -17,6 +17,7 @@ mod init;
 mod pin;
 mod presets;
 mod release;
+mod settings;
 mod setup;
 mod signing;
 mod status;
@@ -109,6 +110,9 @@ enum Cmd {
         #[arg(long, value_name = "OWNER/NAME")]
         from: Option<String>,
     },
+    /// Read or change one setting of curtain.toml, then regenerate the files that come from it
+    #[command(subcommand)]
+    Config(ConfigCmd),
     /// Run by the git hooks of a public tree
     #[command(subcommand)]
     Hook(HookCmd),
@@ -154,6 +158,16 @@ struct CheckArgs {
     /// Check that key-list changes of the private repository since BASE are signed by a listed key
     #[arg(long, value_name = "BASE", conflicts_with_all = ["old", "new"])]
     keys: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print a setting, as dotted keys: rules.dates_match, tree.public.trunk
+    Get { key: String },
+    /// Set a setting; VALUE is TOML (true, 3, ["a", "b"]) or plain text for a string
+    Set { key: String, value: String },
+    /// Remove a setting, so its default applies
+    Unset { key: String },
 }
 
 #[derive(Subcommand)]
@@ -313,6 +327,9 @@ fn run() -> Result<()> {
             let root = config::find_root(&std::env::current_dir()?)?;
             update::run(&root, version.as_deref(), from.as_deref())
         }
+        Cmd::Config(ConfigCmd::Get { key }) => settings::get(&key),
+        Cmd::Config(ConfigCmd::Set { key, value }) => settings::set(&key, Some(&value)),
+        Cmd::Config(ConfigCmd::Unset { key }) => settings::set(&key, None),
         Cmd::Setup { identity } => setup::run(&Repo::open()?, identity.as_deref()),
         Cmd::Start { topic, tree } => hooks::start(&Repo::open()?, tree.as_deref(), &topic),
         Cmd::Check(args) => check_cmd(&Repo::open()?, args),

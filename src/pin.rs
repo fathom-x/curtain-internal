@@ -106,7 +106,7 @@ pub fn write(
         table.insert(target, toml_edit::value(sum.as_str()));
     }
     tool.insert("sha256", Item::Table(table));
-    std::fs::write(path, doc.to_string())?;
+    std::fs::write(path, config::with_header(&doc.to_string()))?;
     Ok(())
 }
 

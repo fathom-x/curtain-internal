@@ -175,6 +175,7 @@ curtain check                        # what the gate will say
 | `curtain check [OLD NEW]` | Run the rules on a commit range. `--pointer BASE`, `--public-pr N`, `--keys BASE` |
 | `curtain verify <ref>` | Is the commit being tagged or deployed signed by a listed person? |
 | `curtain status` | Identity, hooks, and how staging and public compare |
+| `curtain config get\|set\|unset KEY [VALUE]` | Read or change one setting of `curtain.toml`, then regenerate the generated files |
 | `curtain agents` | Regenerate `AGENTS.md` and the other generated files |
 | `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
 | `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
@@ -266,9 +267,16 @@ real control: Curtain's job is to make sure that review always happens first.
 
 ## `curtain.toml`
 
+curtain maintains this file: do not edit it by hand. `curtain init` changes the answers of the
+wizard, `curtain update` the release, and `curtain config set KEY VALUE` any one setting
+below, as a dotted key (`curtain config set rules.dates_match false`,
+`curtain config set tree.public.trunk main`). Each checks the whole file before writing it
+and regenerates the files that come from it. `curtain config get KEY` prints a setting and
+`curtain config unset KEY` restores its default.
+
 | Key | Default | Meaning |
 |---|---|---|
-| `[curtain] version`, `sha256` | | The pinned release and its checksums per target (`curtain pin`) |
+| `[curtain] version`, `sha256` | | The pinned release and its checksums per target (`curtain update`, `curtain pin`) |
 | `[curtain] releases` | curtain's own repository | The GitHub repository (`owner/name`) whose releases `curtain pin` and the installer download |
 | `[tree.<name>] path` | | Where the public tree is mounted (`public`) |
 | `staging_prefix` | `internal/` | Prefix of the staging branches in the private repository (`init --staging-prefix`) |
@@ -385,8 +393,8 @@ names its prefix and keeps it. To move a project to `internal/*`:
 1. Pause landing, and copy each staging branch on the private repository:
    `git push origin refs/remotes/origin/public/dev:refs/heads/internal/dev`, the same for
    every release line and open topic branch, from a clone of the public tree.
-2. Set `staging_prefix = "internal/"` (or remove the key) and run `curtain agents`, which
-   rewrites `AGENTS.md` and the workflows. Commit and push.
+2. Run `curtain config set tree.<name>.staging_prefix internal/` (or `curtain config unset`
+   it), which rewrites `AGENTS.md` and the workflows. Commit and push.
 3. Run `curtain apply`: it moves the staging ruleset's targets to the new branches.
 4. Retarget each open pull request to `internal/dev`, then delete the old `public/*`
    branches.

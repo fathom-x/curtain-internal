@@ -1419,14 +1419,7 @@ fn clip(s: &str) -> String {
 
 // ---- Editing curtain.toml in place ---------------------------------------------------------
 
-const HEADER: &str = "\
-# Curtain: what is private, what is public, and who may appear in public history.
-# This file lives in the private repository and is never published. Everything curtain
-# writes (the agent files, the workflows, the hooks) is generated from it.
-#   curtain init     change these answers through the wizard
-#   curtain agents   regenerate the agent files after an edit by hand
-version = 1
-";
+const HEADER: &str = "version = 1\n";
 
 fn table<'a>(doc: &'a mut DocumentMut, path: &[&str], comment: &str) -> &'a mut Table {
     let mut t = doc.as_table_mut();
@@ -1515,7 +1508,7 @@ fn apply(doc: &mut DocumentMut, a: &Answers, fresh: bool) {
             &["curtain"],
             "The curtain release this project runs. Hooks, CI and agent sessions refuse any other,\n\
              and .curtain/install.sh downloads it and checks the SHA-256 recorded here.\n\
-             `curtain pin` updates both.",
+             `curtain update` changes both.",
         );
         set(t, "version", config::VERSION.into());
     }
@@ -1980,11 +1973,11 @@ pub fn run(args: InitArgs) -> Result<()> {
     let fresh = existing.is_none();
     let mut doc: DocumentMut = old_text
         .clone()
-        .unwrap_or_else(|| HEADER.to_string())
+        .unwrap_or_else(|| config::with_header(HEADER))
         .parse()
         .map_err(|e| anyhow!("{}: {e}", config::FILE))?;
     apply(&mut doc, &answers, fresh);
-    let new_text = doc.to_string();
+    let new_text = config::with_header(&doc.to_string());
     let new_config =
         Config::parse(&new_text).context("the answers do not make a valid curtain.toml")?;
 
