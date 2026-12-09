@@ -1,4 +1,4 @@
-//! `curtain apply`: write the GitHub settings that `curtain doctor` checks, through the
+//! `curtain admin`: write the GitHub settings that `curtain doctor` checks, through the
 //! GitHub CLI. It shows the plan, asks once, and changes only what differs, so it can be run
 //! again at any time. It needs admin rights on both repositories.
 use crate::ci::{self, STATUS_CONTEXT, gh, gh_json};
@@ -173,7 +173,7 @@ fn not_found(e: &anyhow::Error) -> bool {
     s.contains("404") || s.contains("Not Found")
 }
 
-/// A branch ruleset as `apply` writes it.
+/// A branch ruleset as `curtain admin` writes it.
 fn ruleset(name: &str, include: Vec<String>, rules: Vec<Value>, deploy_keys: bool) -> Value {
     let bypass: Vec<Value> = if deploy_keys {
         vec![json!({"actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always"})]
@@ -618,7 +618,7 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
             } else {
                 plan.note(format!(
                     "{public} has no {} branch yet: the first sync creates it. Run `curtain \
-                     apply` again afterwards to make it the default branch",
+                     admin` again afterwards to make it the default branch",
                     tree.trunk
                 ));
             }
@@ -661,16 +661,16 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
             }),
         );
     } else {
-        plan.note("publishing stays off until `curtain apply --publish`".into());
+        plan.note("publishing stays off until `curtain admin --publish`".into());
     }
 
     let n = plan.changes.len();
     plan.print();
     if n == 0 {
-        println!("curtain apply: nothing to change");
+        println!("curtain admin: nothing to change");
     } else if opts.dry_run {
         println!(
-            "Nothing was changed: this is only the plan. `curtain apply` makes these {n} change(s)."
+            "Nothing was changed: this is only the plan. `curtain admin` makes these {n} change(s)."
         );
         return Ok(());
     } else if !opts.yes && !confirm(n)? {
@@ -701,7 +701,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_ruleset_as_github_returns_it_matches_what_apply_writes() {
+    fn a_ruleset_as_github_returns_it_matches_what_admin_writes() {
         let want = ruleset(
             "curtain staging (public)",
             vec!["refs/heads/internal/dev".into()],

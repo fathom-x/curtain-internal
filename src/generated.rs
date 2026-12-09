@@ -434,7 +434,7 @@ const RELEASE: &str = r#"name: Curtain release
 # (`curtain verify`), is already published on the trunk, and is a fast-forward of the release
 # branch, then pushes it, and the tag when a tag is given. It pushes with CURTAIN_PUBLISH_KEY,
 # from the `curtain-publish` environment, which only the default branch can use. With the
-# release branch closed to everyone but deploy keys (`curtain apply`), this is the only way it
+# release branch closed to everyone but deploy keys (`curtain admin`), this is the only way it
 # moves.
 #
 # An agent session never dispatches this: a release is a maintainer's decision.
