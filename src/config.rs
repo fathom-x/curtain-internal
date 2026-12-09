@@ -7,6 +7,31 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "curtain.toml";
+
+/// The comment at the top of curtain.toml. Commands rewrite it, so an older header is replaced.
+pub const HEADER_COMMENT: &str = "\
+# Curtain: what is private, what is public, and who may appear in public history.
+# Generated and maintained by curtain: do not edit it by hand. Change it with a command, which
+# checks the result and regenerates what comes from it (the agent files, the workflows):
+#   curtain init                  the setup wizard: trees, contributors, rules, signing
+#   curtain update [--from REPO]  the curtain release this project runs, and where it comes from
+#   curtain config set KEY VALUE  any one setting, e.g. `curtain config set rules.dates_match false`
+# This file lives in the private repository and is never published.
+";
+
+/// `text` with curtain's header comment on top, in place of any earlier curtain header.
+pub fn with_header(text: &str) -> String {
+    let body = if text.starts_with("# Curtain:") {
+        let mut rest = text;
+        while rest.starts_with('#') {
+            rest = rest.split_once('\n').map_or("", |(_, r)| r);
+        }
+        rest
+    } else {
+        text
+    };
+    format!("{HEADER_COMMENT}{body}")
+}
 pub const KEYS_DIR: &str = ".curtain/keys";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SOURCE_REPO: &str = "https://github.com/fathom-x/curtain";
