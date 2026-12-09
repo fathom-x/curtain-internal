@@ -13,9 +13,10 @@ name: Curtain land
 # pushes with CURTAIN_STAGING_KEY: a deploy key of this repository with write access, stored
 # as a secret of the `curtain-staging` environment, which only the default branch can use.
 #
-# It refuses unless the pull request is open, not a draft, approved, targets a staging trunk
-# or release line, has the `curtain-gate` status and every other check green on its head,
-# and its head contains the base.
+# It refuses unless the pull request is approved by a review ([land] approval = "review"
+# in curtain.toml), open, not a draft, targets a staging trunk or release line, has the
+# `curtain-gate` status and every other check green on its head, and its head contains
+# the base.
 #
 # An agent session never dispatches this: landing is a maintainer's decision.
 

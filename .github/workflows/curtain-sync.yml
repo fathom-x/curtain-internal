@@ -11,8 +11,8 @@ name: Curtain sync
 #   pointer  the default branch's pointer follows the staging trunk, as one commit.
 #
 # The land workflow starts it after every land, and it can be dispatched by hand on the
-# default branch. It also runs on a schedule, so that what landed publicly first is mirrored
-# without anyone asking.
+# default branch. It also runs on a schedule ([sync] schedule in curtain.toml), so that
+# what landed publicly first is mirrored without anyone asking.
 #
 # The mirror and the pointer push with CURTAIN_STAGING_KEY, the same deploy key of this
 # repository the land workflow uses (`curtain-staging` environment). If the default branch

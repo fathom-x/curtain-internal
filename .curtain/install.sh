@@ -12,6 +12,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 conf="$root/curtain.toml"
 version=$(awk '/^\[/ { s = $0 } s == "[curtain]" && /^version[ \t]*=/ { gsub(/[" \t]/, ""); sub(/^version=/, ""); print; exit }' "$conf")
 [ -n "$version" ] || { echo "curtain install: curtain.toml pins no release ([curtain] version); run \`curtain pin\`" >&2; exit 1; }
+# The repository whose releases carry the binaries: [curtain] releases, as owner/name.
+releases=$(awk '/^\[/ { s = $0 } s == "[curtain]" && /^releases[ \t]*=/ { gsub(/[" \t]/, ""); sub(/^releases=/, ""); sub(/^https:\/\/github\.com\//, ""); sub(/\/$/, ""); print; exit }' "$conf")
+releases=${releases:-fathom-x/curtain}
 dir=${CURTAIN_INSTALL_DIR:-$HOME/.local/bin}
 bin="$dir/curtain"
 have() { [ -x "$1" ] && [ "$("$1" --version 2>/dev/null)" = "curtain $version" ]; }
@@ -29,17 +32,17 @@ else
   esac
   want=$(awk -v t="$target" '/^\[/ { s = $0 } s == "[curtain.sha256]" { line = $0; gsub(/[" \t]/, "", line); n = index(line, "="); if (n && substr(line, 1, n - 1) == t) { print substr(line, n + 1); exit } }' "$conf")
   [ -n "$want" ] || { echo "curtain install: curtain.toml records no SHA-256 for $target ([curtain.sha256]); run \`curtain pin\`" >&2; exit 1; }
-  url="${CURTAIN_RELEASE_URL:-https://github.com/fathom-x/curtain/releases/download}/v$version/curtain-$target"
+  url="${CURTAIN_RELEASE_URL:-https://github.com/$releases/releases/download}/v$version/curtain-$target"
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
-  # A private source repository serves release assets only to a GitHub login, so try `gh`
-  # (its own login, or GH_TOKEN) before the plain URL. The checksum below is checked either way.
+  # A private repository serves release assets only to a GitHub login, so try `gh` (its own
+  # login, or GH_TOKEN) before the plain URL. The checksum below is checked either way.
   if [ -z "${CURTAIN_RELEASE_URL:-}" ] && command -v gh >/dev/null 2>&1 &&
-    gh release download "v$version" --repo "github.com/fathom-x/curtain" --pattern "curtain-$target" --output "$tmp" --clobber 2>/dev/null; then
+    gh release download "v$version" --repo "$releases" --pattern "curtain-$target" --output "$tmp" --clobber 2>/dev/null; then
     :
   elif ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
     echo "curtain install: could not download $url" >&2
-    [ -n "${CURTAIN_RELEASE_URL:-}" ] || echo "curtain install: if github.com/fathom-x/curtain is private, log in with \`gh auth login\` or set GH_TOKEN to a token that can read it" >&2
+    [ -n "${CURTAIN_RELEASE_URL:-}" ] || echo "curtain install: if $releases is private, log in with \`gh auth login\` or set GH_TOKEN to a token that can read it" >&2
     exit 1
   fi
   if command -v sha256sum >/dev/null 2>&1; then
