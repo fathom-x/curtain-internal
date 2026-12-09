@@ -18,13 +18,9 @@ pub fn parse_sums(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
-    let version = version.unwrap_or(config::VERSION).trim_start_matches('v');
-    let path = root.join(config::FILE);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("could not read {}", path.display()))?;
-    let mut doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", config::FILE))?;
-    let releases = Tool {
+/// The repository (`owner/name`) a config's `[curtain] releases` names, or curtain's own.
+pub fn releases_in(doc: &DocumentMut) -> String {
+    Tool {
         releases: doc
             .get("curtain")
             .and_then(|t| t.get("releases"))
@@ -33,10 +29,19 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
         ..Tool::default()
     }
     .releases_repo()
-    .to_string();
-    let custom = std::env::var("CURTAIN_RELEASE_URL")
+    .to_string()
+}
+
+/// CURTAIN_RELEASE_URL, when set: a stand-in for `https://github.com/<releases>/releases/download`.
+pub fn custom_base() -> Option<String> {
+    std::env::var("CURTAIN_RELEASE_URL")
         .ok()
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+}
+
+/// The checksums a release publishes, and the URL they were read from (empty when unreadable).
+pub fn fetch_sums(releases: &str, version: &str) -> (Vec<(String, String)>, String) {
+    let custom = custom_base();
     let base = custom
         .clone()
         .unwrap_or_else(|| format!("https://github.com/{releases}/releases/download"));
@@ -46,8 +51,7 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
     let tag = format!("v{version}");
     let via_gh = || {
         Command::new("gh")
-            .args(["release", "download", &tag, "--repo"])
-            .arg(&releases)
+            .args(["release", "download", &tag, "--repo", releases])
             .args(["--pattern", "SHA256SUMS", "--output", "-"])
             .stderr(std::process::Stdio::null())
             .output()
@@ -69,6 +73,26 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
     if sums.is_empty() {
         sums = read(via_curl());
     }
+    (sums, url)
+}
+
+/// What to try when a release's checksums could not be read.
+pub fn login_hint() -> &'static str {
+    if custom_base().is_none() {
+        "\nIf the release exists and its repository is private, log in with `gh auth login` \
+         (or set GH_TOKEN) and try again."
+    } else {
+        ""
+    }
+}
+
+/// Records `version` and its checksums under `[curtain]` and writes the config.
+pub fn write(
+    path: &Path,
+    doc: &mut DocumentMut,
+    version: &str,
+    sums: &[(String, String)],
+) -> Result<()> {
     if !doc.as_table().contains_key("curtain") {
         doc.as_table_mut()
             .insert("curtain", Item::Table(Table::new()));
@@ -78,22 +102,33 @@ pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
         .ok_or_else(|| anyhow!("[curtain] is not a table"))?;
     tool.insert("version", toml_edit::value(version));
     let mut table = Table::new();
-    for (target, sum) in &sums {
+    for (target, sum) in sums {
         table.insert(target, toml_edit::value(sum.as_str()));
     }
     tool.insert("sha256", Item::Table(table));
-    std::fs::write(&path, doc.to_string())?;
+    std::fs::write(path, doc.to_string())?;
+    Ok(())
+}
+
+pub fn load(root: &Path) -> Result<(std::path::PathBuf, DocumentMut)> {
+    let path = root.join(config::FILE);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let doc: DocumentMut = text.parse().map_err(|e| anyhow!("{}: {e}", config::FILE))?;
+    Ok((path, doc))
+}
+
+pub fn run(root: &Path, version: Option<&str>) -> Result<()> {
+    let version = version.unwrap_or(config::VERSION).trim_start_matches('v');
+    let (path, mut doc) = load(root)?;
+    let (sums, url) = fetch_sums(&releases_in(&doc), version);
+    write(&path, &mut doc, version, &sums)?;
     if sums.is_empty() {
         eprintln!(
             "curtain pin: pinned {version}, but could not read its checksums from {url}.\n\
              Until [curtain.sha256] is filled in, .curtain/install.sh refuses to download a \
              binary; CI and agent sessions need curtain {version} installed another way.{}",
-            if custom.is_none() {
-                "\nIf the release exists and its repository is private, log in with `gh auth \
-                 login` (or set GH_TOKEN) and run `curtain pin` again."
-            } else {
-                ""
-            }
+            login_hint()
         );
     } else {
         println!(

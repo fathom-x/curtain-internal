@@ -67,7 +67,7 @@ for x86_64 and arm64, with a `SHA256SUMS` file. They are published on
 public, so no login is needed:
 
 ```sh
-version=v0.1.2
+version=v0.1.3
 target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 base=https://github.com/fathom-x/curtain-internal/releases/download/$version
 curl -fsSLO "$base/curtain-$target" -O "$base/SHA256SUMS"
@@ -78,14 +78,20 @@ install -m 755 "curtain-$target" ~/.local/bin/curtain
 Then run `curtain init` inside the repository to link, or `curtain setup` in a fresh clone of
 one that is already linked.
 
-`[curtain] releases` in `curtain.toml` names the repository (`owner/name`) that `curtain pin`
-and `.curtain/install.sh` download from; unset, it is this one. Point it at a public
-repository that carries the same releases and nothing needs a login:
+To move a linked project to another release, run `curtain update` in it. It pins the
+release with its checksums, installs it (with the same checksum check as
+`.curtain/install.sh`) and regenerates the installer and the workflows with the new version;
+review and commit what it changed. Any curtain can run it, so an older binary updates itself:
 
-```toml
-[curtain]
-releases = "fathom-x/curtain-internal"
+```sh
+curtain update                                         # the latest release
+curtain update 0.1.3 --from fathom-x/curtain-internal  # that release, from that repository from now on
 ```
+
+`--from` records `[curtain] releases` in `curtain.toml`: the repository (`owner/name`) that
+`curtain update`, `curtain pin` and `.curtain/install.sh` download from; unset, it is this
+one. Point it at a public repository that carries the same releases and nothing needs a
+login.
 
 A private releases repository works too: both try `gh release download` first (its own login,
 or `GH_TOKEN`), and the generated workflows pass the repository secret `CURTAIN_TOKEN` to
@@ -173,7 +179,8 @@ curtain check                        # what the gate will say
 | `curtain doctor` | Verify the ruleset, required checks, the deploy keys and the publish switch |
 | `curtain apply` | Write those settings on GitHub, after showing the plan. `--dry-run`, `--yes`, `--publish` |
 | `curtain release <ref>` | Move the public release branch to a signed, published commit of the trunk |
-| `curtain pin [VERSION]` | Pin the Curtain release, with its checksums |
+| `curtain update [VERSION] [--from OWNER/NAME]` | Move to another release: pin it, install it, regenerate the generated files |
+| `curtain pin [VERSION]` | Pin the Curtain release, with its checksums (no install) |
 | `curtain sync` | Show what each staging branch and its public branch need, then ask: fast-forward a staging branch to what landed publicly, move the pointer, publish (proposed as no; the sync workflow publishes). Without a terminal it shows the plan and changes nothing |
 | `curtain hook ...`, `curtain ci ...`, `curtain sync plan\|mirror\|publish` | Run by the hooks and the workflows |
 

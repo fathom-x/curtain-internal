@@ -21,6 +21,7 @@ mod setup;
 mod signing;
 mod status;
 mod sync;
+mod update;
 mod verify;
 
 use anyhow::{Result, anyhow, bail};
@@ -98,6 +99,15 @@ enum Cmd {
     Pin {
         /// The release to pin (default: this curtain's own version)
         version: Option<String>,
+    },
+    /// Move this project to another curtain release: pin it, install it, regenerate the files
+    Update {
+        /// The release to move to (default: the latest release of the releases repository)
+        version: Option<String>,
+        /// Download releases from this GitHub repository (owner/name) from now on; recorded as
+        /// [curtain] releases
+        #[arg(long, value_name = "OWNER/NAME")]
+        from: Option<String>,
     },
     /// Run by the git hooks of a public tree
     #[command(subcommand)]
@@ -298,6 +308,10 @@ fn run() -> Result<()> {
         Cmd::Pin { version } => {
             let root = config::find_root(&std::env::current_dir()?)?;
             pin::run(&root, version.as_deref())
+        }
+        Cmd::Update { version, from } => {
+            let root = config::find_root(&std::env::current_dir()?)?;
+            update::run(&root, version.as_deref(), from.as_deref())
         }
         Cmd::Setup { identity } => setup::run(&Repo::open()?, identity.as_deref()),
         Cmd::Start { topic, tree } => hooks::start(&Repo::open()?, tree.as_deref(), &topic),

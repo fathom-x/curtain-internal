@@ -1011,6 +1011,78 @@ EOF
 }
 
 #[test]
+fn update_records_the_releases_repository_pins_installs_and_regenerates() {
+    let w = World::linked("");
+    let version = env!("CARGO_PKG_VERSION");
+    // A stand-in `gh` that answers the latest-release lookup and serves the release from disk.
+    w.sh(
+        ".",
+        &format!(
+            r#"mkdir -p rel bin
+               for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin; do cp "{BIN}" rel/curtain-$t; done
+               (cd rel && (sha256sum curtain-* 2>/dev/null || shasum -a 256 curtain-*) > SHA256SUMS)
+               cat > bin/gh <<EOF
+#!/bin/sh
+echo "\$*" >> "$ROOT/gh.log"
+if [ "\$1" = api ]; then echo v{version}; exit 0; fi
+while [ \$# -gt 0 ]; do
+  case "\$1" in --pattern) p=\$2; shift ;; --output) o=\$2; shift ;; esac
+  shift
+done
+if [ "\$o" = - ]; then cat "$ROOT/rel/\$p"; else cp "$ROOT/rel/\$p" "\$o"; fi
+EOF
+               chmod +x bin/gh"#
+        ),
+    )
+    .assert_ok();
+    // A bad repository name changes nothing.
+    w.sh(
+        "priv",
+        "PATH=\"$ROOT/bin:$PATH\" curtain update --from acme",
+    )
+    .assert_fails("owner/name");
+    // Stale generated files, as an older release wrote them.
+    w.sh(
+        "priv",
+        "echo stale > .curtain/install.sh && echo stale > .github/workflows/curtain-gate.yml",
+    )
+    .assert_ok();
+    w.sh(
+        "priv",
+        &format!(
+            "HOME=\"$ROOT/home\" PATH=\"$ROOT/bin:/usr/bin:/bin\" \"{BIN}\" update --from https://github.com/acme/curtain-mirror"
+        ),
+    )
+    .assert_ok()
+    .has(&format!("pins {version} from acme/curtain-mirror, with 4 checksum(s)"));
+    let conf = w.read("priv/curtain.toml");
+    assert!(
+        conf.contains("releases = \"acme/curtain-mirror\""),
+        "{conf}"
+    );
+    assert!(conf.contains(&format!("version = \"{version}\"")), "{conf}");
+    assert!(w.path("home/.local/bin/curtain").exists());
+    assert!(w.read("priv/.curtain/install.sh").contains("releases"));
+    assert!(
+        w.read("priv/.github/workflows/curtain-gate.yml")
+            .contains("name: Curtain gate")
+    );
+    let log = w.read("gh.log");
+    assert!(
+        log.contains("api repos/acme/curtain-mirror/releases/latest"),
+        "{log}"
+    );
+    assert_eq!(log.matches("release download").count(), 2, "{log}");
+    // A release whose checksums cannot be read leaves the config alone.
+    w.sh(
+        "priv",
+        "cp curtain.toml before && ! CURTAIN_RELEASE_URL=\"file://$ROOT/none\" curtain update 9.9.9 2> \"$ROOT/out\"; cat \"$ROOT/out\"; cmp curtain.toml before",
+    )
+    .assert_ok()
+    .has("is unchanged");
+}
+
+#[test]
 fn an_empty_public_repository_starts_with_an_empty_first_commit() {
     let w = World::new();
     w.sh(".", "git init -q --bare empty.git").assert_ok();
