@@ -1360,6 +1360,87 @@ fn admin_writes_the_github_settings_after_showing_the_plan() {
 }
 
 #[test]
+fn existing_deploy_keys_are_named_in_init_and_kept_by_admin() {
+    let w = World::new();
+    w.sh(
+        "priv",
+        &format!(
+            r##"curtain init --public "$ROOT/widget.git" --human "{ADA}" --yes \
+                 --staging-environment public-staging --staging-secret PUBLIC_STAGING_KEY \
+                 --publish-environment public-staging --publish-secret ROSE_PUBLISH_KEY >/dev/null &&
+               sed -i 's|^upstream = .*|upstream = "https://github.com/acme/widget"|' curtain.toml"##
+        ),
+    )
+    .assert_ok();
+    let toml = w.read("priv/curtain.toml");
+    for want in [
+        "[keys]",
+        "staging_environment = \"public-staging\"",
+        "staging_secret = \"PUBLIC_STAGING_KEY\"",
+        "publish_secret = \"ROSE_PUBLISH_KEY\"",
+    ] {
+        assert!(toml.contains(want), "{want} not in:\n{toml}");
+    }
+    // The workflows use those names, and none of the defaults.
+    for wf in ["land", "sync", "release"] {
+        let text = w.read(&format!("priv/.github/workflows/curtain-{wf}.yml"));
+        assert!(text.contains("environment: public-staging"), "{wf}");
+        assert!(
+            !text.contains("curtain-staging") && !text.contains("curtain-publish"),
+            "{wf}"
+        );
+        assert!(
+            !text.contains("CURTAIN_STAGING_KEY") && !text.contains("CURTAIN_PUBLISH_KEY"),
+            "{wf}"
+        );
+    }
+    assert!(
+        w.read("priv/.github/workflows/curtain-land.yml")
+            .contains("secrets.PUBLIC_STAGING_KEY")
+    );
+    assert!(
+        w.read("priv/.github/workflows/curtain-sync.yml")
+            .contains("secrets.ROSE_PUBLISH_KEY")
+    );
+    // A name GitHub would refuse is refused here, and changes nothing.
+    w.sh(
+        "priv",
+        "cp curtain.toml before && ! curtain config set keys.staging_secret GITHUB_KEY 2> \"$ROOT/out\"; cat \"$ROOT/out\"; cmp curtain.toml before",
+    )
+    .assert_ok()
+    .has("not a secret name");
+    // Keys and secrets that exist already, under titles curtain did not choose.
+    let stub = STUB_GH.replace(
+        "  *\"/rulesets?per_page=100\"",
+        "  *\"/keys?per_page=100\") echo '[{\"id\":7,\"title\":\"made by hand\",\"read_only\":false}]' ;;\n  \
+           \"api repos/acme/widget-internal/environments/public-staging/secrets/\"*) echo '{\"name\":\"x\"}' ;;\n  \
+           *\"/rulesets?per_page=100\"",
+    );
+    std::fs::create_dir_all(w.path("stub")).unwrap();
+    for (name, body) in [("gh", stub.as_str()), ("ssh-keygen", STUB_SSH_KEYGEN)] {
+        std::fs::write(w.path("stub").join(name), body).unwrap();
+        w.sh(".", &format!("chmod +x stub/{name}")).assert_ok();
+    }
+    let env = r#"export PATH="$ROOT/stub:$PATH" GITHUB_REPOSITORY=acme/widget-internal"#;
+    let out = w
+        .sh("priv", &format!("{env}; curtain admin --dry-run"))
+        .assert_ok();
+    let out = out
+        .has("an existing deploy key that can push, kept as the secret PUBLIC_STAGING_KEY in the public-staging environment")
+        .has("an existing deploy key that can push, kept as the secret ROSE_PUBLISH_KEY in the public-staging environment");
+    assert!(!out.text.contains("make a deploy key"), "{}", out.text);
+    // One environment holding both keys is created once.
+    assert_eq!(
+        out.text
+            .matches("create the public-staging environment")
+            .count(),
+        1,
+        "{}",
+        out.text
+    );
+}
+
+#[test]
 fn the_release_branch_is_main_when_the_public_repository_defaults_to_dev() {
     let w = World::new();
     w.sh(

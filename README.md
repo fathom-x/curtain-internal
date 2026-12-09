@@ -67,7 +67,7 @@ for x86_64 and arm64, with a `SHA256SUMS` file. They are published on
 public, so no login is needed:
 
 ```sh
-version=v0.1.5
+version=v0.1.6
 target=aarch64-apple-darwin   # or x86_64-apple-darwin, x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
 base=https://github.com/fathom-x/curtain-internal/releases/download/$version
 curl -fsSLO "$base/curtain-$target" -O "$base/SHA256SUMS"
@@ -208,6 +208,11 @@ Two of these are choices `init` asks about (`--land-approval`, `--sync-schedule`
 - **When sync runs** (`[sync] schedule`): after every land, and also every ten minutes by
   default, so what lands publicly first is mirrored without anyone asking. Any five-field cron
   expression works, or `manual` for no schedule.
+- **Deploy keys** (`[keys]`): `curtain admin` makes the two keys the land and sync workflows
+  push with, or the repository has them already: name their environments and secrets
+  (`--staging-environment`, `--staging-secret`, `--publish-environment`, `--publish-secret`),
+  and the generated workflows use those names. `curtain admin` then keeps an existing secret
+  whose repository has a deploy key with write access, instead of making a new key.
 
 ## Contributors and AI attribution
 
@@ -306,6 +311,8 @@ and regenerates the files that come from it. `curtain config get KEY` prints a s
 | `[agents] files` | every listed agent | Which agents get a tool-specific instruction file |
 | `[land] approval` | `review` | `review` (an approving review) or `dispatch` (the dispatching maintainer) |
 | `[sync] schedule` | `7-59/10 * * * *` | The sync workflow's cron schedule, or `manual` |
+| `[keys] staging_environment`, `staging_secret` | `curtain-staging`, `CURTAIN_STAGING_KEY` | Where the staging deploy key's private half is kept |
+| `[keys] publish_environment`, `publish_secret` | `curtain-publish`, `CURTAIN_PUBLISH_KEY` | Where the publish deploy key's private half is kept (may share the staging environment) |
 
 ## Signing
 
@@ -359,6 +366,7 @@ In the private repository:
   with it;
 - `CURTAIN_PUBLISH_KEY`: a separate deploy key with write access on the public repository,
   stored in `curtain-publish`, used only by sync and release;
+  (these are the default names; `[keys]` names keys that exist already, which are kept);
 - the repository variable `CURTAIN_PUBLISH` set to `true` (only with `--publish`). Publishing
   stays off until then.
 

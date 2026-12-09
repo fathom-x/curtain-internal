@@ -85,7 +85,14 @@ pub fn workflows(config: &Config) -> Vec<(String, String)> {
         .values()
         .map(|t| format!("{}*", t.prefix()))
         .collect();
-    let fill = |s: &str| s.replace("@PREFIXES@", &prefixes.join(", "));
+    let k = &config.keys;
+    let fill = |s: &str| {
+        s.replace("@PREFIXES@", &prefixes.join(", "))
+            .replace("@STAGING_ENV@", &k.staging_environment)
+            .replace("@STAGING_SECRET@", &k.staging_secret)
+            .replace("@PUBLISH_ENV@", &k.publish_environment)
+            .replace("@PUBLISH_SECRET@", &k.publish_secret)
+    };
     vec![
         (".github/workflows/curtain-gate.yml".into(), fill(GATE)),
         (
@@ -243,8 +250,8 @@ const LAND: &str = r#"name: Curtain land
 # hashes, the committer and the dates (and drops signatures). So the staging branches are
 # closed to direct updates by a ruleset whose only bypass is deploy keys, which also keeps
 # the merge button disabled, and a maintainer dispatches this workflow with the number. It
-# pushes with CURTAIN_STAGING_KEY: a deploy key of this repository with write access, stored
-# as a secret of the `curtain-staging` environment, which only the default branch can use.
+# pushes with @STAGING_SECRET@: a deploy key of this repository with write access, stored
+# as a secret of the `@STAGING_ENV@` environment, which only the default branch can use.
 #
 @APPROVAL@
 #
@@ -272,7 +279,7 @@ jobs:
   land:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ${{ fromJSON(vars.CURTAIN_RUNNER || '"ubuntu-latest"') }}
-    environment: curtain-staging
+    environment: @STAGING_ENV@
     env:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ inputs.pr }}
@@ -286,9 +293,9 @@ jobs:
 
       - name: Load the staging key
         env:
-          KEY: ${{ secrets.CURTAIN_STAGING_KEY }}
+          KEY: ${{ secrets.@STAGING_SECRET@ }}
         run: |
-          [ -n "$KEY" ] || { echo "::error::the curtain-staging environment has no CURTAIN_STAGING_KEY secret (see curtain doctor)"; exit 1; }
+          [ -n "$KEY" ] || { echo "::error::the @STAGING_ENV@ environment has no @STAGING_SECRET@ secret (see curtain doctor)"; exit 1; }
           install -d -m 700 ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/curtain_staging
           chmod 600 ~/.ssh/curtain_staging
@@ -323,13 +330,13 @@ const SYNC: &str = r#"name: Curtain sync
 # The land workflow starts it after every land, and it can be dispatched by hand on the
 # @WHEN@
 #
-# The mirror and the pointer push with CURTAIN_STAGING_KEY, the same deploy key of this
-# repository the land workflow uses (`curtain-staging` environment). If the default branch
+# The mirror and the pointer push with @STAGING_SECRET@, the same deploy key of this
+# repository the land workflow uses (`@STAGING_ENV@` environment). If the default branch
 # is protected, deploy keys must be allowed past that protection too.
 #
 # Publishing is off until the repository variable CURTAIN_PUBLISH is "true". It needs
-# CURTAIN_PUBLISH_KEY: a second, separate SSH deploy key, added to the public repository
-# with write access and used for nothing but this. Store it as a secret of the `curtain-publish` environment, with
+# @PUBLISH_SECRET@: a second, separate SSH deploy key, added to the public repository
+# with write access and used for nothing but this. Store it as a secret of the `@PUBLISH_ENV@` environment, with
 # deployment branches limited to the default branch, so no run on another branch can read
 # it. Tags and a release-pointer branch are never pushed from here. `curtain doctor` checks
 # these settings.
@@ -353,7 +360,7 @@ jobs:
   sync:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ${{ fromJSON(vars.CURTAIN_RUNNER || '"ubuntu-latest"') }}
-    environment: curtain-staging
+    environment: @STAGING_ENV@
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
     steps:
@@ -366,9 +373,9 @@ jobs:
 
       - name: Load the staging key
         env:
-          KEY: ${{ secrets.CURTAIN_STAGING_KEY }}
+          KEY: ${{ secrets.@STAGING_SECRET@ }}
         run: |
-          [ -n "$KEY" ] || { echo "::error::the curtain-staging environment has no CURTAIN_STAGING_KEY secret (see curtain doctor)"; exit 1; }
+          [ -n "$KEY" ] || { echo "::error::the @STAGING_ENV@ environment has no @STAGING_SECRET@ secret (see curtain doctor)"; exit 1; }
           install -d -m 700 ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/curtain_staging
           chmod 600 ~/.ssh/curtain_staging
@@ -395,7 +402,7 @@ jobs:
     needs: sync
     if: needs.sync.outputs.publish == 'true' && vars.CURTAIN_PUBLISH == 'true'
     runs-on: ${{ fromJSON(vars.CURTAIN_RUNNER || '"ubuntu-latest"') }}
-    environment: curtain-publish
+    environment: @PUBLISH_ENV@
     env:
       CURTAIN_STAGING_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}
     steps:
@@ -408,7 +415,7 @@ jobs:
 
       - name: Load the deploy key
         env:
-          KEY: ${{ secrets.CURTAIN_PUBLISH_KEY }}
+          KEY: ${{ secrets.@PUBLISH_SECRET@ }}
         run: |
           install -d -m 700 ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/curtain_publish
@@ -432,8 +439,8 @@ const RELEASE: &str = r#"name: Curtain release
 # Generated by `curtain init`. Moves the public release branch (release_pointer) to a commit
 # of the public trunk: `curtain release` checks that the commit is signed by a listed person
 # (`curtain verify`), is already published on the trunk, and is a fast-forward of the release
-# branch, then pushes it, and the tag when a tag is given. It pushes with CURTAIN_PUBLISH_KEY,
-# from the `curtain-publish` environment, which only the default branch can use. With the
+# branch, then pushes it, and the tag when a tag is given. It pushes with @PUBLISH_SECRET@,
+# from the `@PUBLISH_ENV@` environment, which only the default branch can use. With the
 # release branch closed to everyone but deploy keys (`curtain admin`), this is the only way it
 # moves.
 #
@@ -460,7 +467,7 @@ jobs:
   release:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ${{ fromJSON(vars.CURTAIN_RUNNER || '"ubuntu-latest"') }}
-    environment: curtain-publish
+    environment: @PUBLISH_ENV@
     env:
       CURTAIN_STAGING_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}
       REF: ${{ inputs.ref }}
@@ -478,9 +485,9 @@ jobs:
 
       - name: Load the deploy key
         env:
-          KEY: ${{ secrets.CURTAIN_PUBLISH_KEY }}
+          KEY: ${{ secrets.@PUBLISH_SECRET@ }}
         run: |
-          [ -n "$KEY" ] || { echo "::error::the curtain-publish environment has no CURTAIN_PUBLISH_KEY secret (see curtain doctor)"; exit 1; }
+          [ -n "$KEY" ] || { echo "::error::the @PUBLISH_ENV@ environment has no @PUBLISH_SECRET@ secret (see curtain doctor)"; exit 1; }
           install -d -m 700 ~/.ssh
           printf '%s\n' "$KEY" > ~/.ssh/curtain_publish
           chmod 600 ~/.ssh/curtain_publish
@@ -589,7 +596,7 @@ mod tests {
         for wf in [LAND, SYNC, RELEASE] {
             for job in wf.split("\n  runs-on:").skip(1) {
                 if job.replace(&token, "").contains("secrets.") {
-                    assert!(job.contains("environment: curtain-"));
+                    assert!(job.contains("environment: @"));
                 }
             }
         }

@@ -111,7 +111,8 @@ pub fn run(repo: &Repo) -> Result<()> {
                  hide_private_repo = false under [rules]"
             );
         }
-        let envs = ["curtain-staging", "curtain-publish"];
+        let mut envs = vec![&c.keys.staging_environment, &c.keys.publish_environment];
+        envs.dedup();
         for env in envs {
             let policy = gh_json(&["api", &format!("repos/{slug}/environments/{env}")]);
             match policy {
@@ -339,15 +340,17 @@ pub fn run(repo: &Repo) -> Result<()> {
         ),
         Err(e) => f.unknown(&format!("the {token} secret"), &e.to_string()),
     }
-    match gh(&["api", &format!("repos/{slug}/environments/curtain-staging/secrets/CURTAIN_STAGING_KEY"), "--jq", ".name"]) {
-        Ok(_) => f.ok("the staging key is stored in the curtain-staging environment"),
+    let (senv, ssecret) = (&c.keys.staging_environment, &c.keys.staging_secret);
+    match gh(&["api", &format!("repos/{slug}/environments/{senv}/secrets/{ssecret}"), "--jq", ".name"]) {
+        Ok(_) => f.ok(&format!("the staging key is stored as {ssecret} in the {senv} environment")),
         Err(e) if e.to_string().contains("404") => f.gap(
-            "the curtain-staging environment has no CURTAIN_STAGING_KEY secret, so nothing can land",
+            &format!("the {senv} environment has no {ssecret} secret, so nothing can land"),
             &format!(
-                "ssh-keygen -t ed25519 -N '' -f curtain_staging; add curtain_staging.pub to \
-                 {slug} as a deploy key with write access; \
-                 gh secret set CURTAIN_STAGING_KEY --env curtain-staging --repo {slug} < curtain_staging; \
-                 limit the environment's deployment branches to the default branch"
+                "curtain admin makes it; or, with a key of your own: add its public half to \
+                 {slug} as a deploy key with write access, \
+                 gh secret set {ssecret} --env {senv} --repo {slug} < <private key file>, and \
+                 limit the environment's deployment branches to the default branch \
+                 (an existing secret under another name: curtain config set keys.staging_secret <NAME>)"
             ),
         ),
         Err(e) => f.unknown("the staging key secret", &e.to_string()),
@@ -362,19 +365,20 @@ pub fn run(repo: &Repo) -> Result<()> {
         ),
         Err(e) => f.unknown(&format!("deploy keys of {slug}"), &e.to_string()),
     }
-    match gh(&["api", &format!("repos/{slug}/environments/curtain-publish/secrets/CURTAIN_PUBLISH_KEY"), "--jq", ".name"]) {
-        Ok(_) => f.ok("the deploy key is stored in the curtain-publish environment"),
+    let (penv, psecret) = (&c.keys.publish_environment, &c.keys.publish_secret);
+    match gh(&["api", &format!("repos/{slug}/environments/{penv}/secrets/{psecret}"), "--jq", ".name"]) {
+        Ok(_) => f.ok(&format!("the publish key is stored as {psecret} in the {penv} environment")),
         Err(e) if e.to_string().contains("404") => f.gap(
-            "the curtain-publish environment has no CURTAIN_PUBLISH_KEY secret",
+            &format!("the {penv} environment has no {psecret} secret"),
             &format!(
-                "a second key, separate from the staging one: \
-                 ssh-keygen -t ed25519 -N '' -f curtain_publish; add curtain_publish.pub to the \
-                 public repository as a deploy key with write access; \
-                 gh secret set CURTAIN_PUBLISH_KEY --env curtain-publish --repo {slug} < curtain_publish; \
-                 limit the environment's deployment branches to the default branch"
+                "curtain admin makes it; or, with a second key of your own, separate from the \
+                 staging one: add its public half to the public repository as a deploy key with \
+                 write access, gh secret set {psecret} --env {penv} --repo {slug} < <private key \
+                 file>, and limit the environment's deployment branches to the default branch \
+                 (an existing secret under another name: curtain config set keys.publish_secret <NAME>)"
             ),
         ),
-        Err(e) => f.unknown("the deploy key secret", &e.to_string()),
+        Err(e) => f.unknown("the publish key secret", &e.to_string()),
     }
 
     // The public repositories.

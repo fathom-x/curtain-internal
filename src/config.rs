@@ -64,6 +64,8 @@ pub struct Config {
     pub land: Land,
     #[serde(default)]
     pub sync: SyncSettings,
+    #[serde(default)]
+    pub keys: Keys,
 }
 
 /// What lets the land workflow move a staging mainline.
@@ -109,6 +111,91 @@ pub struct Land {
 pub const DEFAULT_SYNC_SCHEDULE: &str = "7-59/10 * * * *";
 /// The `[sync] schedule` value for no schedule: sync runs after a land, or by hand.
 pub const MANUAL_SYNC: &str = "manual";
+
+/// `[keys]`: where the land and sync workflows find their deploy keys: the environment of
+/// this repository each private key is a secret of, and the secret's name. The defaults are
+/// what `curtain admin` makes; a repository that has its keys already names them here.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Keys {
+    #[serde(default = "default_staging_environment")]
+    pub staging_environment: String,
+    #[serde(default = "default_staging_secret")]
+    pub staging_secret: String,
+    #[serde(default = "default_publish_environment")]
+    pub publish_environment: String,
+    #[serde(default = "default_publish_secret")]
+    pub publish_secret: String,
+}
+
+pub const DEFAULT_STAGING_ENVIRONMENT: &str = "curtain-staging";
+pub const DEFAULT_STAGING_SECRET: &str = "CURTAIN_STAGING_KEY";
+pub const DEFAULT_PUBLISH_ENVIRONMENT: &str = "curtain-publish";
+pub const DEFAULT_PUBLISH_SECRET: &str = "CURTAIN_PUBLISH_KEY";
+
+fn default_staging_environment() -> String {
+    DEFAULT_STAGING_ENVIRONMENT.into()
+}
+fn default_staging_secret() -> String {
+    DEFAULT_STAGING_SECRET.into()
+}
+fn default_publish_environment() -> String {
+    DEFAULT_PUBLISH_ENVIRONMENT.into()
+}
+fn default_publish_secret() -> String {
+    DEFAULT_PUBLISH_SECRET.into()
+}
+
+impl Default for Keys {
+    fn default() -> Keys {
+        Keys {
+            staging_environment: default_staging_environment(),
+            staging_secret: default_staging_secret(),
+            publish_environment: default_publish_environment(),
+            publish_secret: default_publish_secret(),
+        }
+    }
+}
+
+/// An environment name curtain can write into a workflow: letters, digits, `-`, `_` and `.`.
+pub fn check_environment(name: &str) -> Result<()> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        bail!("{name:?} is not an environment name (letters, digits, -, _ and .)");
+    }
+    Ok(())
+}
+
+/// A GitHub Actions secret name: letters, digits and `_`, not starting with a digit or GITHUB_.
+pub fn check_secret(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.starts_with(|c: char| c.is_ascii_digit())
+        || name.to_ascii_uppercase().starts_with("GITHUB_")
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        bail!(
+            "{name:?} is not a secret name (letters, digits and _, not starting with a digit or GITHUB_)"
+        );
+    }
+    Ok(())
+}
+
+impl Keys {
+    pub fn validate(&self) -> Result<()> {
+        check_environment(&self.staging_environment)?;
+        check_environment(&self.publish_environment)?;
+        check_secret(&self.staging_secret)?;
+        check_secret(&self.publish_secret)?;
+        if self.staging_environment == self.publish_environment
+            && self.staging_secret == self.publish_secret
+        {
+            bail!("the staging and publish keys must be two different secrets");
+        }
+        Ok(())
+    }
+}
 
 /// `[sync]`: when the sync workflow runs besides after a land and by hand.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -446,6 +533,9 @@ impl Config {
         if let Some(s) = &self.sync.schedule {
             check_schedule(s).map_err(|e| anyhow!("{FILE}: [sync] schedule: {e}"))?;
         }
+        self.keys
+            .validate()
+            .map_err(|e| anyhow!("{FILE}: [keys]: {e:#}"))?;
         if self.version != 1 {
             bail!(
                 "{FILE}: version = {} is not supported by this curtain (it reads version 1)",

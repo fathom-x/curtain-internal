@@ -8,11 +8,6 @@ use serde_json::{Value, json};
 use std::io::{BufRead, IsTerminal, Write};
 use std::process::{Command, Stdio};
 
-pub const STAGING_ENV: &str = "curtain-staging";
-pub const PUBLISH_ENV: &str = "curtain-publish";
-pub const STAGING_SECRET: &str = "CURTAIN_STAGING_KEY";
-pub const PUBLISH_SECRET: &str = "CURTAIN_PUBLISH_KEY";
-
 pub struct Options {
     pub yes: bool,
     pub dry_run: bool,
@@ -411,6 +406,21 @@ fn plan_deploy_key(
         ));
         return Ok(());
     }
+    // A key made before curtain, under another title: the secret is taken as its private half
+    // (GitHub never shows a secret, so the pair cannot be compared) and nothing is replaced.
+    let has_other_key = keys
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|k| k["read_only"] == false);
+    if has_secret && has_other_key && old.is_empty() {
+        plan.ok(&format!(
+            "{key_repo}: an existing deploy key that can push, kept as the secret {secret} in \
+             the {env} environment ([keys] in {}; curtain did not make it)",
+            crate::config::FILE
+        ));
+        return Ok(());
+    }
     let (key_repo, title, private_repo, env, secret) = (
         key_repo.to_string(),
         title.to_string(),
@@ -553,15 +563,28 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
             false,
         ),
     )?;
-    plan_environment(&mut plan, &private, STAGING_ENV, &default_branch)?;
-    plan_environment(&mut plan, &private, PUBLISH_ENV, &default_branch)?;
+    let keys = &c.keys;
+    plan_environment(
+        &mut plan,
+        &private,
+        &keys.staging_environment,
+        &default_branch,
+    )?;
+    if keys.publish_environment != keys.staging_environment {
+        plan_environment(
+            &mut plan,
+            &private,
+            &keys.publish_environment,
+            &default_branch,
+        )?;
+    }
     plan_deploy_key(
         &mut plan,
         &private,
         "curtain staging",
         &private,
-        STAGING_ENV,
-        STAGING_SECRET,
+        &keys.staging_environment,
+        &keys.staging_secret,
     )?;
 
     // Each public repository: what sync publishes, the release branch, the default branch.
@@ -628,8 +651,8 @@ pub fn run(repo: &Repo, opts: Options) -> Result<()> {
             &public,
             "curtain publish",
             &private,
-            PUBLISH_ENV,
-            PUBLISH_SECRET,
+            &keys.publish_environment,
+            &keys.publish_secret,
         )?;
     }
 
