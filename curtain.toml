@@ -1,8 +1,10 @@
 # Curtain: what is private, what is public, and who may appear in public history.
-# This file lives in the private repository and is never published. Everything curtain
-# writes (the agent files, the workflows, the hooks) is generated from it.
-#   curtain init     change these answers through the wizard
-#   curtain agents   regenerate the agent files after an edit by hand
+# Generated and maintained by curtain: do not edit it by hand. Change it with a command, which
+# checks the result and regenerates what comes from it (the agent files, the workflows):
+#   curtain init                  the setup wizard: trees, contributors, rules, signing
+#   curtain update [--from REPO]  the curtain release this project runs, and where it comes from
+#   curtain config set KEY VALUE  any one setting, e.g. `curtain config set rules.dates_match false`
+# This file lives in the private repository and is never published.
 version = 1
 
 # The curtain release this project runs. Hooks, CI and agent sessions refuse any other,
